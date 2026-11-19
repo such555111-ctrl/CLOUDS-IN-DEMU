@@ -281,6 +281,12 @@ class Announcement(_DocMixin, Base):
     __tablename__ = "announcements"
 
 
+class CatalogSection(_DocMixin, Base):
+    """Боковое меню «Каталог товаров»: раздел → категории → бренды. Управляется в админке.
+    Таблица catalog_sections создаётся автоматически."""
+    __tablename__ = "catalog_sections"
+
+
 class StoredImage(Base):
     """Фото товаров хранятся прямо в базе (bytea) и отдаются по /uploads/<имя>."""
     __tablename__ = "images"
@@ -890,6 +896,330 @@ def replace_catalog_once(flag="catalog_v2"):
 
 
 replace_catalog_once()
+
+
+# ---------------------------------------------------------------------
+#  МЕНЮ КАТАЛОГА: разделы → категории → бренды (управляется в админке, вкладка «Категории»)
+#  Раздел: {id, name, sort, active, categories:[{id, name, brands:[...]}]}
+#  У товара по-прежнему строки category / subcategory — они должны совпадать с названиями из меню.
+# ---------------------------------------------------------------------
+DEFAULT_MENU = [
+    ("Всё для вейпа", ["Одноразки", "Жидкость", "Поды", "Расходники", "Ватки"]),
+    ("Жевательный табак", ["Шайбы"]),
+    ("Импортные сигареты / сигариллы", ["Сигареты"]),
+]
+
+
+def load_catalog():
+    return sorted(_load_docs(CatalogSection), key=lambda s: (s.get("sort", 0), s.get("id", 0)))
+
+
+def save_catalog(items):
+    for i, s in enumerate(items):
+        s["sort"] = i
+    _save_docs(CatalogSection, items)
+
+
+def seed_catalog_once(flag="catalog_menu_v1"):
+    """Один раз заполняет меню текущими разделами и категориями, которые уже есть у товаров."""
+    try:
+        with DocSession() as db:
+            if db.get(Meta, flag):
+                return
+        if not _load_docs(CatalogSection):
+            prods = _load_docs(Product)
+            brands, used = {}, []
+            for p in prods:
+                c = (p.get("category") or "").strip()
+                b = (p.get("subcategory") or "").strip()
+                if c and c not in used:
+                    used.append(c)
+                if c and b and b != "Другие" and b not in brands.setdefault(c, []):
+                    brands[c].append(b)
+            cid = [0]
+
+            def mk(name):
+                cid[0] += 1
+                return {"id": cid[0], "name": name, "brands": brands.get(name, [])}
+
+            sections, placed = [], set()
+            for i, (sname, cats) in enumerate(DEFAULT_MENU):
+                sections.append({"id": i + 1, "name": sname, "sort": i, "active": True,
+                                 "categories": [mk(c) for c in cats]})
+                placed.update(cats)
+            rest = [c for c in used if c not in placed]
+            if rest:
+                sections.append({"id": len(sections) + 1, "name": "Другое", "sort": len(sections), "active": True,
+                                 "categories": [mk(c) for c in rest]})
+            _save_docs(CatalogSection, sections)
+        with DocSession() as db:
+            db.add(Meta(key=flag, value=datetime.now(timezone.utc).isoformat()))
+            db.commit()
+    except Exception:
+        log.exception("Не удалось заполнить меню каталога")
+
+
+seed_catalog_once()
+
+
+def _clean_name(raw, limit=64):
+    return " ".join(str(raw or "").split())[:limit]
+
+
+def _clean_brands(raw):
+    out, seen = [], set()
+    for b in (raw if isinstance(raw, list) else []):
+        b = _clean_name(b)
+        if b and b.casefold() not in seen and b != "Другие":
+            seen.add(b.casefold())
+            out.append(b)
+    return out[:200]
+
+
+def _iter_cats(sections):
+    for s in sections:
+        for c in s.get("categories", []):
+            yield s, c
+
+
+def _find_cat(sections, cid):
+    for s, c in _iter_cats(sections):
+        if c.get("id") == cid:
+            return s, c
+    return None, None
+
+
+def _cat_taken(sections, name, skip_id=None):
+    return any(c.get("id") != skip_id and c["name"].casefold() == name.casefold() for _, c in _iter_cats(sections))
+
+
+def _count_products(cat_names):
+    names = set(cat_names)
+    return sum(1 for p in load_products() if (p.get("category") or "") in names)
+
+
+def canonical_category(raw, current=None):
+    """Категория товара должна быть из меню каталога. Возвращает название ровно как в меню.
+    Если меню пустое или категория не менялась — принимается как есть."""
+    cat = _clean_name(raw)
+    if not cat or cat == current:
+        return cat
+    names = {c["name"].casefold(): c["name"] for _, c in _iter_cats(load_catalog())}
+    if not names:
+        return cat
+    if cat.casefold() not in names:
+        abort(400, description="Выберите категорию из списка (категории настраиваются во вкладке «Категории»)")
+    return names[cat.casefold()]
+
+
+def _new_cat_id(sections):
+    return max([c.get("id", 0) for _, c in _iter_cats(sections)], default=0) + 1
+
+
+def _admin_catalog(sections=None):
+    sections = sections if sections is not None else load_catalog()
+    counts = {}
+    for p in load_products():
+        counts[p.get("category") or ""] = counts.get(p.get("category") or "", 0) + 1
+    out = []
+    for s in sections:
+        d = dict(s)
+        d["categories"] = [dict(c, products=counts.get(c["name"], 0)) for c in s.get("categories", [])]
+        out.append(d)
+    return out
+
+
+@app.route("/api/catalog", methods=["GET"])
+def public_catalog():
+    """Меню каталога для витрины: только включённые разделы."""
+    sections = [{"id": s["id"], "name": s["name"],
+                 "categories": [{"name": c["name"], "brands": c.get("brands", [])} for c in s.get("categories", [])]}
+                for s in load_catalog() if s.get("active", True)]
+    resp = jsonify(sections)
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/api/admin/catalog", methods=["GET"])
+def admin_get_catalog():
+    require_admin()
+    return jsonify(_admin_catalog())
+
+
+@app.route("/api/admin/catalog/sections", methods=["POST"])
+@locked
+def admin_create_section():
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    name = _clean_name(data.get("name"))
+    if not name:
+        abort(400, description="Укажите название раздела")
+    sections = load_catalog()
+    if any(s["name"].casefold() == name.casefold() for s in sections):
+        abort(400, description="Раздел с таким названием уже есть")
+    sections.append({"id": max([s.get("id", 0) for s in sections], default=0) + 1,
+                     "name": name, "active": True, "categories": []})
+    save_catalog(sections)
+    return jsonify(_admin_catalog()), 201
+
+
+@app.route("/api/admin/catalog/sections/<int:sid>", methods=["PUT"])
+@locked
+def admin_update_section(sid):
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    sections = load_catalog()
+    for s in sections:
+        if s.get("id") == sid:
+            if "name" in data:
+                name = _clean_name(data.get("name"))
+                if not name:
+                    abort(400, description="Укажите название раздела")
+                if any(x["id"] != sid and x["name"].casefold() == name.casefold() for x in sections):
+                    abort(400, description="Раздел с таким названием уже есть")
+                s["name"] = name
+            if "active" in data:
+                s["active"] = bool(data.get("active"))
+            save_catalog(sections)
+            return jsonify(_admin_catalog())
+    abort(404, description="Раздел не найден")
+
+
+@app.route("/api/admin/catalog/sections/<int:sid>", methods=["DELETE"])
+@locked
+def admin_delete_section(sid):
+    require_admin()
+    sections = load_catalog()
+    sec = next((s for s in sections if s.get("id") == sid), None)
+    if not sec:
+        abort(404, description="Раздел не найден")
+    n = _count_products([c["name"] for c in sec.get("categories", [])])
+    if n:
+        abort(400, description=f"В категориях раздела есть товары ({n} шт.). Сначала перенесите их в другую категорию")
+    save_catalog([s for s in sections if s.get("id") != sid])
+    return jsonify(_admin_catalog())
+
+
+@app.route("/api/admin/catalog/sections/<int:sid>/categories", methods=["POST"])
+@locked
+def admin_create_category(sid):
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    name = _clean_name(data.get("name"))
+    if not name:
+        abort(400, description="Укажите название категории")
+    sections = load_catalog()
+    sec = next((s for s in sections if s.get("id") == sid), None)
+    if not sec:
+        abort(404, description="Раздел не найден")
+    if _cat_taken(sections, name):
+        abort(400, description="Категория с таким названием уже есть")
+    sec.setdefault("categories", []).append(
+        {"id": _new_cat_id(sections), "name": name, "brands": _clean_brands(data.get("brands"))})
+    save_catalog(sections)
+    return jsonify(_admin_catalog()), 201
+
+
+@app.route("/api/admin/catalog/categories/<int:cid>", methods=["PUT"])
+@locked
+def admin_update_category(cid):
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    sections = load_catalog()
+    sec, cat = _find_cat(sections, cid)
+    if not cat:
+        abort(404, description="Категория не найдена")
+    renamed = None
+    if "name" in data:
+        name = _clean_name(data.get("name"))
+        if not name:
+            abort(400, description="Укажите название категории")
+        if _cat_taken(sections, name, skip_id=cid):
+            abort(400, description="Категория с таким названием уже есть")
+        if name != cat["name"]:
+            renamed = (cat["name"], name)
+            cat["name"] = name
+    if "brands" in data:
+        cat["brands"] = _clean_brands(data.get("brands"))
+    if "section_id" in data:
+        target = next((s for s in sections if s.get("id") == data.get("section_id")), None)
+        if not target:
+            abort(400, description="Раздел не найден")
+        if target is not sec:
+            sec["categories"] = [c for c in sec["categories"] if c.get("id") != cid]
+            target.setdefault("categories", []).append(cat)
+    save_catalog(sections)
+    if renamed:                                   # переименовали категорию — товары переезжают вместе с ней
+        items = load_products()
+        for p in items:
+            if p.get("category") == renamed[0]:
+                p["category"] = renamed[1]
+        save_products(items)
+    return jsonify(_admin_catalog())
+
+
+@app.route("/api/admin/catalog/categories/<int:cid>", methods=["DELETE"])
+@locked
+def admin_delete_category(cid):
+    require_admin()
+    sections = load_catalog()
+    sec, cat = _find_cat(sections, cid)
+    if not cat:
+        abort(404, description="Категория не найдена")
+    n = _count_products([cat["name"]])
+    if n:
+        abort(400, description=f"В категории есть товары ({n} шт.). Сначала перенесите их в другую категорию")
+    sec["categories"] = [c for c in sec["categories"] if c.get("id") != cid]
+    save_catalog(sections)
+    return jsonify(_admin_catalog())
+
+
+@app.route("/api/admin/catalog/categories/<int:cid>/brands", methods=["POST"])
+@locked
+def admin_add_brand(cid):
+    """Быстро добавить бренд в категорию (кнопка «＋ Новый бренд» в форме товара)."""
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    brand = _clean_name(data.get("name"))
+    if not brand or brand == "Другие":
+        abort(400, description="Укажите название бренда")
+    sections = load_catalog()
+    sec, cat = _find_cat(sections, cid)
+    if not cat:
+        abort(404, description="Категория не найдена")
+    cat["brands"] = _clean_brands((cat.get("brands") or []) + [brand])
+    save_catalog(sections)
+    return jsonify({"brand": next(b for b in cat["brands"] if b.casefold() == brand.casefold()),
+                    "catalog": _admin_catalog()})
+
+
+@app.route("/api/admin/catalog/move", methods=["POST"])
+@locked
+def admin_move_catalog_item():
+    """Сдвинуть раздел или категорию вверх/вниз: {kind:'section'|'category', id, dir:-1|1}."""
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    step = -1 if data.get("dir") == -1 else 1
+    try:
+        iid = int(data.get("id"))
+    except (TypeError, ValueError):
+        abort(400, description="Некорректный id")
+    sections = load_catalog()
+    if data.get("kind") == "section":
+        lst = sections
+    else:
+        sec, cat = _find_cat(sections, iid)
+        if not cat:
+            abort(404, description="Категория не найдена")
+        lst = sec["categories"]
+    i = next((k for k, x in enumerate(lst) if x.get("id") == iid), None)
+    if i is None:
+        abort(404, description="Элемент не найден")
+    j = i + step
+    if 0 <= j < len(lst):
+        lst[i], lst[j] = lst[j], lst[i]
+        save_catalog(sections)
+    return jsonify(_admin_catalog())
 
 
 def fmt_price(n):
@@ -2793,8 +3123,8 @@ def admin_create_product():
     product = {
         "id": new_id,
         "name": (data.get("name") or "").strip(),
-        "category": (data.get("category") or "").strip(),
-        "subcategory": (data.get("subcategory") or "").strip(),
+        "category": canonical_category(data.get("category")),
+        "subcategory": _clean_name(data.get("subcategory")),
         "price": price,
         "old_price": sanitize_old_price(data.get("old_price")),
         "badge": sanitize_badge(data.get("badge")),
@@ -2826,9 +3156,9 @@ def admin_update_product(pid):
             if "name" in data:
                 p["name"] = (data.get("name") or "").strip()
             if "category" in data:
-                p["category"] = (data.get("category") or "").strip()
+                p["category"] = canonical_category(data.get("category"), current=p.get("category"))
             if "subcategory" in data:
-                p["subcategory"] = (data.get("subcategory") or "").strip()
+                p["subcategory"] = _clean_name(data.get("subcategory"))
             if "price" in data:
                 try:
                     p["price"] = int(float(data.get("price") or 0))

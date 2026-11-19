@@ -338,6 +338,14 @@
   }
   .order-status-select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim);}
   .msg-row{display:flex;gap:8px;margin-top:12px;position:relative;z-index:1;}
+  .form-select{font-size:16px;padding:12px 10px;}
+  .cat-box{border:1.5px solid var(--line);border-radius:12px;padding:10px;margin-top:10px;background:var(--bg);}
+  .cat-mv{flex:0 0 auto;width:42px;padding:0 !important;height:45px;}
+  .cat-mv:disabled{opacity:.35;pointer-events:none;}
+  .brand-chips{display:flex;flex-wrap:wrap;gap:6px;}
+  .brand-chip{display:inline-flex;align-items:center;gap:6px;background:var(--accent-dim);border:1px solid var(--line);border-radius:999px;padding:4px 6px 4px 12px;font-size:13px;}
+  .brand-chip button{background:none;border:none;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:0 4px;}
+  .brand-chip button:hover{color:#ff6b7a;}
   .msg-row input{flex:1;}
   .msg-row .btn-outline{flex:0 0 auto;padding:0 18px;font-size:14px;height:45px;}
   .no-chat{font-size:11px;color:var(--muted);margin-top:12px;position:relative;z-index:1;}
@@ -648,6 +656,7 @@
   </div>
   <div class="tabs">
     <button class="tab-btn active" data-tab="products">Товары</button>
+    <button class="tab-btn" data-tab="catalog">Категории</button>
     <button class="tab-btn" data-tab="orders">Заказы<span class="tab-badge" id="ordersBadge" style="display:none;"></span></button>
     <button class="tab-btn" data-tab="questions">Вопросы<span class="tab-badge" id="questionsBadge" style="display:none;"></span></button>
     <button class="tab-btn" data-tab="reviews">Отзывы<span class="tab-badge" id="reviewsBadge" style="display:none;"></span></button>
@@ -682,15 +691,19 @@
     <label>Название</label>
     <input type="text" id="fName" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false" placeholder="PAFOS 20000">
 
-    <label>Подкатегория / бренд</label>
-    <input type="text" id="fSub" list="subList" autocomplete="off" placeholder="Vaporesso (необязательно)">
-    <datalist id="subList"></datalist>
-
     <div class="row">
       <div>
         <label>Категория</label>
-        <input type="text" id="fCategory" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false" placeholder="Поды">
+        <select class="order-status-select form-select" id="fCategory"></select>
       </div>
+      <div>
+        <label>Подкатегория / бренд</label>
+        <select class="order-status-select form-select" id="fSub"></select>
+      </div>
+    </div>
+    <div class="card-sub" style="margin-top:6px;">Категории и бренды настраиваются во вкладке «Категории».</div>
+
+    <div class="row">
       <div>
         <label>Цена, ₽</label>
         <input type="number" id="fPrice" placeholder="1750">
@@ -985,13 +998,14 @@ async function enterApp(){
   document.getElementById('app').style.display = 'block';
   document.getElementById('addBtn').style.display = 'flex';
   await loadProducts();
+  try { await loadCatalog(); } catch(e){}
   await loadOrders();
   await loadQuestions();
   await loadReviews();
   await loadPromos();
 }
 
-const TAB_TITLES = { products:'Товары', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', ratings:'Оценки товаров', promos:'Промокоды', announcements:'Акции и объявления', loyalty:'Баллы покупателей', sales:'Продажи товаров', top:'Топ товаров', districts:'Районы доставки' };
+const TAB_TITLES = { products:'Товары', catalog:'Категории каталога', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', ratings:'Оценки товаров', promos:'Промокоды', announcements:'Акции и объявления', loyalty:'Баллы покупателей', sales:'Продажи товаров', top:'Топ товаров', districts:'Районы доставки' };
 
 document.querySelectorAll('.tab-btn').forEach(btn=>{
   btn.onclick = async () => {
@@ -1016,6 +1030,10 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
       document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
       try { await loadRatings(); } catch(e){ showToast(e.message); ratingsData = null; }
       if (currentTab === 'ratings') renderRatings();
+    } else if (currentTab === 'catalog'){
+      document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
+      try { await loadCatalog(); } catch(e){ showToast(e.message); catalogData = null; }
+      if (currentTab === 'catalog') renderCatalog();
     } else if (currentTab === 'districts'){
       document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
       try { districts = await api('/api/admin/districts'); } catch(e){ showToast(e.message); districts = null; }
@@ -1529,6 +1547,167 @@ function renderDistricts(){
     };
   });
 }
+
+// --- Категории каталога (боковое меню витрины): раздел → категория → бренд -----------------
+let catalogData = null;
+async function loadCatalog(){ catalogData = await api('/api/admin/catalog'); return catalogData; }
+
+// список категорий и брендов в форме товара
+function fillCategorySelect(cat, sub){
+  const sel = document.getElementById('fCategory');
+  const sections = catalogData || [];
+  const known = new Set();
+  let html = '<option value="">— выберите категорию —</option>';
+  sections.forEach(s => {
+    if (!s.categories.length) return;
+    html += `<optgroup label="${escR(s.name)}">` + s.categories.map(c => { known.add(c.name); return `<option value="${escR(c.name)}">${escR(c.name)}</option>`; }).join('') + '</optgroup>';
+  });
+  if (cat && !known.has(cat)) html += `<optgroup label="Нет в меню"><option value="${escR(cat)}">${escR(cat)}</option></optgroup>`;
+  sel.innerHTML = html;
+  sel.value = cat || '';
+  fillBrandSelect(sel.value, sub);
+}
+function brandsFor(cat){
+  const out = [];
+  const add = b => { if (b && !out.some(x => x.toLowerCase() === b.toLowerCase())) out.push(b); };
+  (catalogData || []).forEach(s => s.categories.forEach(c => { if (c.name === cat) (c.brands || []).forEach(add); }));
+  (typeof products !== 'undefined' ? products : []).forEach(x => { if (x.category === cat && x.subcategory && x.subcategory !== 'Другие') add(x.subcategory); });
+  return out;
+}
+function catIdByName(name){
+  let id = null;
+  (catalogData || []).forEach(s => s.categories.forEach(c => { if (c.name === name) id = c.id; }));
+  return id;
+}
+function fillBrandSelect(cat, sub){
+  const sel = document.getElementById('fSub');
+  const list = brandsFor(cat);
+  if (sub && !list.some(x => x.toLowerCase() === sub.toLowerCase())) list.push(sub);
+  sel.innerHTML = '<option value="">— без бренда —</option>' +
+    list.map(b => `<option value="${escR(b)}">${escR(b)}</option>`).join('') +
+    (catIdByName(cat) ? '<option value="__new">＋ Новый бренд…</option>' : '');
+  sel.value = sub || '';
+  sel.dataset.prev = sel.value;
+}
+document.getElementById('fCategory').addEventListener('change', e => fillBrandSelect(e.target.value, ''));
+document.getElementById('fSub').addEventListener('change', async e => {
+  const sel = e.target;
+  if (sel.value !== '__new'){ sel.dataset.prev = sel.value; return; }
+  const name = (prompt('Название нового бренда') || '').trim();
+  const cid = catIdByName(document.getElementById('fCategory').value);
+  if (!name || !cid){ sel.value = sel.dataset.prev || ''; return; }
+  try {
+    const r = await api(`/api/admin/catalog/categories/${cid}/brands`, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ name }) });
+    catalogData = r.catalog;
+    fillBrandSelect(document.getElementById('fCategory').value, r.brand);
+  } catch(err){ showToast(err.message); sel.value = sel.dataset.prev || ''; }
+});
+
+function renderCatalog(){
+  const list = document.getElementById('list');
+  const countLabel = document.getElementById('countLabel');
+  if (!catalogData){ countLabel.textContent = ''; list.innerHTML = '<div class="empty">Не удалось загрузить данные.</div>'; return; }
+  const nCats = catalogData.reduce((n, s) => n + s.categories.length, 0);
+  countLabel.textContent = `${catalogData.length} разд. · ${nCats} катег.`;
+  const secOpts = cur => catalogData.map(s => `<option value="${s.id}"${s.id === cur ? ' selected' : ''}>${escR(s.name)}</option>`).join('');
+  list.innerHTML = `
+    <div class="loy-card">
+      <div class="card-title" style="margin-bottom:10px;">Новый раздел меню</div>
+      <div class="msg-row" style="margin-top:0;">
+        <input type="text" id="sNewName" placeholder="Например: Всё для вейпа" maxlength="64">
+        <button class="btn" id="sAddBtn">Добавить</button>
+      </div>
+    </div>
+    <div class="card-sub" style="margin:0 0 12px;">Так устроено меню «Каталог товаров» в магазине: раздел → категории → бренды. Пустые категории покупатели не видят. Пункт «РАСПРОДАЖА» показывается автоматически (товары с бейджем «Скидка» или старой ценой). При добавлении товара категория и бренд выбираются из этих списков.</div>
+    ${catalogData.length ? catalogData.map((s, si) => `
+      <div class="loy-card" data-sid="${s.id}">
+        <div class="msg-row" style="margin-top:0;">
+          <input type="text" data-f="sname" value="${escR(s.name)}" maxlength="64" aria-label="Название раздела">
+          <button class="btn-outline cat-mv" data-act="s-up" ${si === 0 ? 'disabled' : ''} aria-label="Выше">↑</button>
+          <button class="btn-outline cat-mv" data-act="s-down" ${si === catalogData.length - 1 ? 'disabled' : ''} aria-label="Ниже">↓</button>
+        </div>
+        <div class="loy-actions" style="margin-top:10px;">
+          <button class="btn-outline" data-act="s-toggle">${s.active ? 'Скрыть от покупателей' : 'Показать покупателям'}</button>
+          <button class="btn" data-act="s-save">Сохранить</button>
+          <button class="btn-outline" data-act="s-del">Удалить</button>
+        </div>
+        <div class="card-sub" style="margin:8px 0 4px;">${s.active ? '🟢 Виден покупателям' : '⚪ Скрыт'} · категорий: ${s.categories.length}</div>
+        ${s.categories.map((c, ci) => `
+          <div class="cat-box" data-cid="${c.id}">
+            <div class="msg-row" style="margin-top:0;">
+              <input type="text" data-f="cname" value="${escR(c.name)}" maxlength="64" aria-label="Название категории">
+              <button class="btn-outline cat-mv" data-act="c-up" ${ci === 0 ? 'disabled' : ''} aria-label="Выше">↑</button>
+              <button class="btn-outline cat-mv" data-act="c-down" ${ci === s.categories.length - 1 ? 'disabled' : ''} aria-label="Ниже">↓</button>
+            </div>
+            <div class="msg-row" style="margin-top:8px;">
+              <select class="order-status-select" data-f="csec" aria-label="Раздел">${secOpts(s.id)}</select>
+              <button class="btn-outline" data-act="c-save">Сохранить</button>
+              <button class="btn-outline" data-act="c-del">Удалить</button>
+            </div>
+            <div class="card-sub" style="margin:8px 0 6px;">Товаров: ${c.products} · бренды:</div>
+            <div class="brand-chips">
+              ${(c.brands || []).map(b => `<span class="brand-chip">${escR(b)}<button type="button" data-act="b-del" data-b="${escR(b)}" aria-label="Удалить бренд">×</button></span>`).join('') || '<span class="muted">пока нет</span>'}
+            </div>
+            <div class="msg-row" style="margin-top:8px;">
+              <input type="text" data-f="bnew" placeholder="Новый бренд" maxlength="64">
+              <button class="btn-outline" data-act="b-add">＋ Бренд</button>
+            </div>
+          </div>`).join('') || '<div class="muted" style="margin:6px 0;">В разделе пока нет категорий.</div>'}
+        <div class="msg-row">
+          <input type="text" data-f="cnew" placeholder="Новая категория в этом разделе" maxlength="64">
+          <button class="btn-outline" data-act="c-add">＋ Категория</button>
+        </div>
+      </div>`).join('') : '<div class="empty">Разделов пока нет — добавьте первый.</div>'}`;
+}
+
+(function initCatalogTab(){
+  const list = document.getElementById('list');
+  const post = (path, method, body) => api(path, { method, headers:{ 'Content-Type':'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  async function run(promise, okMsg){
+    const y = window.scrollY;
+    try {
+      const r = await promise;
+      catalogData = r.catalog || r;
+      if (currentTab === 'catalog'){ renderCatalog(); window.scrollTo(0, y); }
+      if (okMsg) showToast(okMsg);
+      // названия категорий могли поменяться у товаров — обновим список товаров в фоне
+      api('/api/admin/products').then(p => { products = p; }).catch(() => {});
+    } catch(e){ showToast(e.message); }
+  }
+  list.addEventListener('click', e => {
+    if (currentTab !== 'catalog') return;
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    if (b.id === 'sAddBtn') return;
+    const act = b.dataset.act;
+    const secEl = b.closest('[data-sid]'), catEl = b.closest('[data-cid]');
+    const sid = secEl && Number(secEl.dataset.sid), cid = catEl && Number(catEl.dataset.cid);
+    const val = (root, f) => root.querySelector(`[data-f="${f}"]`).value;
+    if (act === 's-save') run(post(`/api/admin/catalog/sections/${sid}`, 'PUT', { name: val(secEl, 'sname') }), 'Сохранено');
+    else if (act === 's-toggle') run(post(`/api/admin/catalog/sections/${sid}`, 'PUT', { active: !catalogData.find(s => s.id === sid).active }), 'Сохранено');
+    else if (act === 's-del'){ if (confirm('Удалить раздел вместе с его категориями? Раздел с товарами удалить нельзя.')) run(post(`/api/admin/catalog/sections/${sid}`, 'DELETE'), 'Раздел удалён'); }
+    else if (act === 's-up' || act === 's-down') run(post('/api/admin/catalog/move', 'POST', { kind:'section', id:sid, dir: act === 's-up' ? -1 : 1 }));
+    else if (act === 'c-add'){ const inp = secEl.querySelector(':scope > .msg-row [data-f="cnew"]'); run(post(`/api/admin/catalog/sections/${sid}/categories`, 'POST', { name: inp.value }), 'Категория добавлена'); }
+    else if (act === 'c-save') run(post(`/api/admin/catalog/categories/${cid}`, 'PUT', { name: val(catEl, 'cname'), section_id: Number(val(catEl, 'csec')) }), 'Сохранено');
+    else if (act === 'c-del'){ if (confirm('Удалить категорию? Категорию с товарами удалить нельзя.')) run(post(`/api/admin/catalog/categories/${cid}`, 'DELETE'), 'Категория удалена'); }
+    else if (act === 'c-up' || act === 'c-down') run(post('/api/admin/catalog/move', 'POST', { kind:'category', id:cid, dir: act === 'c-up' ? -1 : 1 }));
+    else if (act === 'b-add') run(post(`/api/admin/catalog/categories/${cid}/brands`, 'POST', { name: val(catEl, 'bnew') }), 'Бренд добавлен');
+    else if (act === 'b-del'){
+      const cat = catalogData.flatMap(s => s.categories).find(c => c.id === cid);
+      run(post(`/api/admin/catalog/categories/${cid}`, 'PUT', { brands: (cat.brands || []).filter(x => x !== b.dataset.b) }), 'Бренд удалён');
+    }
+  });
+  list.addEventListener('click', e => {
+    if (currentTab !== 'catalog' || e.target.id !== 'sAddBtn') return;
+    run(post('/api/admin/catalog/sections', 'POST', { name: document.getElementById('sNewName').value }), 'Раздел добавлен');
+  });
+  list.addEventListener('keydown', e => {
+    if (currentTab !== 'catalog' || e.key !== 'Enter' || !e.target.matches('input[data-f]')) return;
+    const box = e.target.closest('.msg-row');
+    const btn = box && box.querySelector('button[data-act]:not(.cat-mv)');
+    if (e.target.id === 'sNewName') document.getElementById('sAddBtn').click(); else if (btn) btn.click();
+  });
+})();
 
 let topData = null;
 let topPeriod = 'today';
@@ -2379,9 +2558,11 @@ function openModal(id){
   document.getElementById('modalTitle').textContent = p ? 'Изменить товар' : 'Новый товар';
   document.getElementById('modalSub').textContent = p ? p.name : 'заполните карточку товара';
   document.getElementById('fName').value = p?.name || '';
-  document.getElementById('fCategory').value = p?.category || '';
-  document.getElementById('fSub').value = p?.subcategory || '';
-  document.getElementById('subList').innerHTML = [...new Set((typeof products!=='undefined'?products:[]).map(x=>x.subcategory).filter(Boolean))].map(s=>`<option value="${s}">`).join('');
+  fillCategorySelect(p?.category || '', p?.subcategory || '');
+  loadCatalog().then(() => {                 // подтянуть свежие категории, сохранив выбор
+    if (!document.getElementById('overlay').classList.contains('open')) return;
+    fillCategorySelect(document.getElementById('fCategory').value, document.getElementById('fSub').value);
+  }).catch(() => {});
   document.getElementById('fPrice').value = p?.price || '';
   document.getElementById('fOldPrice').value = p?.old_price || '';
   document.getElementById('fCostPrice').value = (p && p.cost_price != null) ? p.cost_price : '';

@@ -4119,15 +4119,43 @@ document.getElementById('favGrid').addEventListener('click', onQuickAddClick, tr
    БОКОВОЕ МЕНЮ КАТЕГОРИЙ
    ===================================================================== */
 
-// Соответствие пунктов меню реальным категориям из products.json.
-// Меняй список cats / условие test под свой ассортимент.
-const MENU_MAP = {
+// Пункты меню. Разделы и категории настраиваются в админке (вкладка «Категории») и приходят из /api/catalog.
+// Ниже — запасной вариант на случай, если сервер не ответил.
+const MENU_SALE = { label:'РАСПРОДАЖА', test: p => p.badge === 'sale' || (p.old_price > p.price) };
+var MENU_MAP = {
   all:  { label:'Все товары' },
   vape: { label:'Всё для вейпа', cats:['Одноразки','Жидкость','Поды','Расходники','Ватки'] },
   chew: { label:'Жевательный табак', cats:['Шайбы'] },
   cigs: { label:'Импортные сигареты / сигариллы', cats:['Сигареты'] },
-  sale: { label:'РАСПРОДАЖА', test: p => p.badge === 'sale' || (p.old_price > p.price) }
+  sale: MENU_SALE
 };
+
+// категории товаров, которых нет ни в одном разделе меню, собираем в пункт «Другое» — чтобы товар не потерялся
+function syncMenuOrphans(){
+  const known = new Set();
+  Object.entries(MENU_MAP).forEach(([k, d]) => { if (k !== 'all' && k !== 'sale' && k !== 'other') (d.cats || []).forEach(c => known.add(c)); });
+  const orphans = [...new Set(PRODUCTS.map(p => p.category).filter(c => c && !known.has(c)))];
+  delete MENU_MAP.other; delete MENU_MAP.sale;
+  if (orphans.length) MENU_MAP.other = { label:'Другое', cats:orphans };
+  MENU_MAP.sale = MENU_SALE;
+}
+
+async function loadCatalogMenu(){
+  try {
+    const r = await fetch('/api/catalog?_=' + Date.now(), { cache:'no-store' });
+    if (!r.ok) return;
+    const sections = await r.json();
+    if (!Array.isArray(sections)) return;
+    const map = { all: MENU_MAP.all };
+    sections.forEach(s => { map['sec' + s.id] = { label:s.name, cats:(s.categories || []).map(c => c.name) }; });
+    map.sale = MENU_SALE;
+    MENU_MAP = map;
+    // если выбранный раздел исчез из меню — сбрасываем фильтр
+    if (menuFilter && !MENU_MAP[menuFilter.key]) { menuFilter = null; if (typeof renderGrid === 'function') renderGrid(true); }
+  } catch(e){ /* остаётся запасное меню */ }
+}
+loadCatalogMenu();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loadCatalogMenu(); });
 
 // null = фильтра нет. var, чтобы функции были доступны из renderGrid/runSearch в любой момент.
 var menuFilter = null;
@@ -4194,6 +4222,7 @@ function menuPass(p){ return !menuFilter || menuFilter.test(p); }
     }));
   }
   function buildTree(){
+    syncMenuOrphans();
     const root = [];
     for (const [key, def] of Object.entries(MENU_MAP)){
       if (key === 'all') continue;
