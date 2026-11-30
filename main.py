@@ -364,6 +364,79 @@ class PaymentReceipt(Base):
                           default=lambda: datetime.now(timezone.utc))
 
 
+class BotUser(Base):
+    """Все, кто хоть раз запускал бота (получатели рассылок).
+    is_blocked ставится, когда Telegram сообщает, что человек заблокировал бота."""
+    __tablename__ = "bot_users"
+    id          = Column(Integer, primary_key=True)
+    telegram_id = Column(BigInteger, nullable=False, unique=True, index=True)
+    username    = Column(String(64))
+    first_name  = Column(String(64))
+    is_blocked  = Column(Boolean, nullable=False, default=False, index=True)
+    first_seen  = Column(DateTime(timezone=True), nullable=False,
+                         default=lambda: datetime.now(timezone.utc))
+    last_seen   = Column(DateTime(timezone=True), nullable=False,
+                         default=lambda: datetime.now(timezone.utc))
+
+
+class Broadcast(Base):
+    """Массовая рассылка из админки: содержимое, настройки кнопки и ход отправки."""
+    __tablename__ = "broadcasts"
+    id           = Column(Integer, primary_key=True)
+    text         = Column(Text, nullable=False, default="")
+    image        = Column(String(500))
+    button_mode  = Column(String(16), nullable=False, default="catalog")   # catalog | link | none
+    button_text  = Column(String(64))
+    button_url   = Column(String(500))
+    status       = Column(String(16), nullable=False, default="running", index=True)  # running | done | cancelled | interrupted
+    total        = Column(Integer, nullable=False, default=0)
+    sent         = Column(Integer, nullable=False, default=0)
+    failed       = Column(Integer, nullable=False, default=0)
+    blocked      = Column(Integer, nullable=False, default=0)
+    created_at   = Column(DateTime(timezone=True), nullable=False,
+                          default=lambda: datetime.now(timezone.utc), index=True)
+    finished_at  = Column(DateTime(timezone=True))
+
+
+class AbandonedCart(Base):
+    """Снимок корзины покупателя (из мини-приложения). Нужен, чтобы напомнить о брошенной корзине.
+    Строка удаляется, когда корзина опустела или заказ оформлен."""
+    __tablename__ = "abandoned_carts"
+    id               = Column(Integer, primary_key=True)
+    telegram_id      = Column(BigInteger, nullable=False, unique=True, index=True)
+    items            = Column(JSONType, nullable=False)       # [{id, size, qty}]
+    updated_at       = Column(DateTime(timezone=True), nullable=False,
+                              default=lambda: datetime.now(timezone.utc), index=True)
+    reminded         = Column(Boolean, nullable=False, default=False, index=True)
+    last_reminded_at = Column(DateTime(timezone=True))
+
+
+class StockSubscription(Base):
+    """Подписка «Сообщить о поступлении»: покупатель ждёт товар (или конкретный вкус).
+    size = "" для товаров без вкусов. Строка удаляется после отправки уведомления."""
+    __tablename__ = "stock_subscriptions"
+    __table_args__ = (UniqueConstraint("telegram_id", "product_id", "size", name="uq_stock_sub"),)
+    id          = Column(Integer, primary_key=True)
+    telegram_id = Column(BigInteger, nullable=False, index=True)
+    product_id  = Column(Integer, nullable=False, index=True)
+    size        = Column(String(64), nullable=False, default="")
+    created_at  = Column(DateTime(timezone=True), nullable=False,
+                         default=lambda: datetime.now(timezone.utc))
+
+
+class BlockedUser(Base):
+    """Чёрный список (анти-скам): заблокированным мини-апп не открывается, бот молчит."""
+    __tablename__ = "blocked_users"
+    id          = Column(Integer, primary_key=True)
+    telegram_id = Column(BigInteger, nullable=False, unique=True, index=True)
+    username    = Column(String(64))
+    first_name  = Column(String(64))
+    reason      = Column(String(200))
+    blocked_by  = Column(String(32))            # admin / telegram
+    blocked_at  = Column(DateTime(timezone=True), nullable=False,
+                         default=lambda: datetime.now(timezone.utc))
+
+
 # Отдельная фабрика сессий для данных магазина (не мешает сессиям отзывов).
 DocSession = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -538,6 +611,13 @@ def purge_unused_images(candidate_urls):
         u = a.get("image")
         if isinstance(u, str):
             still_used.add(u.rsplit("/", 1)[-1])
+    try:
+        with DocSession() as _db:                       # и фото рассылок (показываются в истории)
+            for (u,) in _db.query(Broadcast.image).filter(Broadcast.image.isnot(None)).all():
+                if isinstance(u, str):
+                    still_used.add(u.rsplit("/", 1)[-1])
+    except Exception:
+        log.exception("Не удалось проверить фото рассылок")
     unused = names - still_used
     if not unused:
         return
@@ -826,8 +906,17 @@ _PRODUCTS_CACHE = {"ts": 0.0, "body": None}
 
 
 def save_products(items):
+    try:
+        old_items = _load_docs(Product)     # состояние до сохранения — чтобы заметить, что товар появился в наличии
+    except Exception:
+        old_items = None
     _save_docs(Product, items)
     _PRODUCTS_CACHE["body"] = None          # каталог изменился — сбрасываем кэш витрины
+    if old_items is not None:
+        try:
+            queue_restock_notifications(old_items, items)
+        except Exception:
+            log.exception("Не удалось запустить уведомления о поступлении")
 
 
 def load_orders():
@@ -1794,7 +1883,22 @@ def status_keyboard(order):
     return kb
 
 
-def order_keyboard(order_id, transfer=False):
+def block_button(order_id, blocked):
+    return types.InlineKeyboardButton(
+        "✅ Разблокировать клиента" if blocked else "🚫 В чёрный список",
+        callback_data=f"bl:{'del' if blocked else 'add'}:{order_id}")
+
+
+def block_keyboard_for(order, kb=None):
+    """Добавляет к клавиатуре кнопку блокировки клиента заказа (если известен его Telegram ID)."""
+    kb = kb or types.InlineKeyboardMarkup()
+    cid = order.get("customer_chat_id")
+    if cid and cid not in ADMIN_CHAT_IDS:
+        kb.row(block_button(order.get("id"), is_blocked(cid)))
+    return kb
+
+
+def order_keyboard(order_id, transfer=False, customer_chat_id=None):
     kb = types.InlineKeyboardMarkup()
     if transfer:
         # оплата переводом: решение по чеку принимает только администратор
@@ -1805,7 +1909,51 @@ def order_keyboard(order_id, transfer=False):
             types.InlineKeyboardButton("✅ Принять", callback_data=f"ord:ok:{order_id}"),
             types.InlineKeyboardButton("❌ Отклонить", callback_data=f"ord:no:{order_id}"),
         )
+    if customer_chat_id and customer_chat_id not in ADMIN_CHAT_IDS:
+        kb.row(block_button(order_id, is_blocked(customer_chat_id)))
     return kb
+
+
+@bot.callback_query_handler(func=lambda c: bool(c.data) and c.data.startswith("bl:"))
+def on_blacklist_button(call: types.CallbackQuery):
+    """Кнопка «🚫 В чёрный список» под заказом в Telegram администратора (и обратная — разблокировка)."""
+    if not call.from_user or call.from_user.id not in ADMIN_CHAT_IDS:
+        bot.answer_callback_query(call.id, "Нет доступа", show_alert=True)
+        return
+    try:
+        _, action, raw_id = call.data.split(":")
+        oid = int(raw_id)
+        if action not in ("add", "del"):
+            raise ValueError
+    except ValueError:
+        bot.answer_callback_query(call.id, "Некорректные данные кнопки", show_alert=True)
+        return
+    order = next((o for o in load_orders() if o.get("id") == oid), None)
+    cid = order.get("customer_chat_id") if order else None
+    if not cid:
+        bot.answer_callback_query(call.id, "У клиента нет Telegram ID — заблокировать нельзя", show_alert=True)
+        return
+    if action == "add":
+        ok, err = block_user(cid, f"Заблокирован из заказа CD-{oid}", by="telegram",
+                             username=order.get("customer_username"), name=order.get("name"))
+        if not ok:
+            bot.answer_callback_query(call.id, err, show_alert=True)
+            return
+        note = "🚫 Клиент в чёрном списке — мини-апп и бот для него закрыты"
+    else:
+        unblock_user(cid)
+        note = "✅ Клиент разблокирован"
+    bot.answer_callback_query(call.id, note, show_alert=False)
+    try:                                   # перерисовываем кнопки: остальные остаются, меняется только эта
+        new_kb = types.InlineKeyboardMarkup()
+        for row in (getattr(call.message.reply_markup, "keyboard", None) or []):
+            keep = [b for b in row if not (b.callback_data or "").startswith("bl:")]
+            if keep:
+                new_kb.row(*keep)
+        new_kb.row(block_button(oid, action == "add"))
+        bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=new_kb)
+    except Exception as e:
+        log.warning("Не удалось обновить кнопки блокировки: %s", e)
 
 
 @bot.callback_query_handler(func=lambda c: bool(c.data) and c.data.startswith("ord:"))
@@ -1864,7 +2012,8 @@ def on_order_moderation(call: types.CallbackQuery):
         # дальше — кнопки «Передан курьеру / Выполнен / Отменён»
         finish("📌 Статус: Принят" + ("\n💳 Оплата подтверждена" if transfer else ""), status_keyboard(order))
     else:
-        finish("❌ Оплата не подтверждена, заказ закрыт" if transfer else "❌ Заказ отклонён")
+        finish("❌ Оплата не подтверждена, заказ закрыт" if transfer else "❌ Заказ отклонён",
+               block_keyboard_for(order))      # липовый чек: можно сразу в чёрный список
     notify_customer_status(order)
 
 
@@ -1963,6 +2112,166 @@ def require_tg_user():
         abort(401, description="Не удалось подтвердить Telegram-аккаунт. "
                                "Закройте магазин и откройте его заново из Telegram.")
     return user
+
+
+# =====================================================================
+#  ЧЁРНЫЙ СПИСОК (АНТИ-СКАМ)
+# =====================================================================
+
+BLACKLIST_TTL = 15                          # сек: как часто кэш сверяется с базой
+_BL = {"ids": frozenset(), "ts": 0.0}
+_BL_LOCK = threading.Lock()
+
+
+def blocked_ids(force=False):
+    """Множество заблокированных Telegram ID (кэш на BLACKLIST_TTL секунд).
+    Ошибка базы не должна ронять магазин: тогда работаем по последнему известному списку."""
+    now = time.time()
+    if not force and now - _BL["ts"] < BLACKLIST_TTL:
+        return _BL["ids"]
+    with _BL_LOCK:
+        if not force and time.time() - _BL["ts"] < BLACKLIST_TTL:
+            return _BL["ids"]
+        try:
+            with DocSession() as db:
+                _BL["ids"] = frozenset(int(t) for (t,) in db.query(BlockedUser.telegram_id).all())
+        except Exception:
+            log.exception("Не удалось загрузить чёрный список")
+        _BL["ts"] = time.time()
+        return _BL["ids"]
+
+
+def is_blocked(tg_id):
+    try:
+        tg_id = int(tg_id)
+    except (TypeError, ValueError):
+        return False
+    if tg_id <= 0 or tg_id in ADMIN_CHAT_IDS:       # администраторов заблокировать нельзя
+        return False
+    return tg_id in blocked_ids()
+
+
+def _clean_reason(raw):
+    return " ".join(str(raw or "").split())[:200]
+
+
+def lookup_customer(tg_id):
+    """Что магазин знает о человеке: (username, имя) из бота и заказов."""
+    username, name = None, ""
+    try:
+        with DocSession() as db:
+            bu = db.query(BotUser).filter(BotUser.telegram_id == tg_id).first()
+            if bu is not None:
+                username, name = bu.username, bu.first_name or ""
+    except Exception:
+        log.exception("lookup_customer")
+    if not username or not name:
+        try:
+            for o in sorted(load_orders(), key=lambda x: x.get("id", 0), reverse=True):
+                if o.get("customer_chat_id") == tg_id:
+                    username = username or o.get("customer_username")
+                    name = name or o.get("name") or ""
+                    break
+        except Exception:
+            log.exception("lookup_customer orders")
+    return username, (name or "")[:64]
+
+
+def block_user(tg_id, reason="", by="admin", username=None, name=None):
+    """Возвращает (ok, error_text). Идемпотентно: повторная блокировка обновляет причину."""
+    try:
+        tg_id = int(tg_id)
+    except (TypeError, ValueError):
+        return False, "Некорректный Telegram ID"
+    if tg_id <= 0:
+        return False, "Некорректный Telegram ID"
+    if tg_id in ADMIN_CHAT_IDS:
+        return False, "Нельзя заблокировать администратора магазина"
+    found_user, found_name = lookup_customer(tg_id)
+    username = (username or found_user or "").lstrip("@")[:64] or None
+    name = (name or found_name or "")[:64] or None
+    try:
+        with DocSession() as db:
+            row = db.query(BlockedUser).filter(BlockedUser.telegram_id == tg_id).first()
+            if row is None:
+                db.add(BlockedUser(telegram_id=tg_id, username=username, first_name=name,
+                                   reason=_clean_reason(reason) or None, blocked_by=by))
+            else:
+                row.reason = _clean_reason(reason) or row.reason
+                row.username = username or row.username
+                row.first_name = name or row.first_name
+            db.commit()
+    except IntegrityError:
+        pass                                          # параллельный запрос уже добавил
+    except Exception:
+        log.exception("Не удалось заблокировать %s", tg_id)
+        return False, "Ошибка базы данных, попробуйте ещё раз"
+    blocked_ids(force=True)
+    return True, ""
+
+
+def unblock_user(tg_id):
+    try:
+        with DocSession() as db:
+            n = db.query(BlockedUser).filter(BlockedUser.telegram_id == int(tg_id)).delete(synchronize_session=False)
+            db.commit()
+    except Exception:
+        log.exception("Не удалось разблокировать %s", tg_id)
+        return False
+    blocked_ids(force=True)
+    return n > 0
+
+
+def _claimed_tg_ids():
+    """Все Telegram ID, которыми представился запрос: подпись initData (надёжно),
+    а также id из тела/параметров (клиент может подставить любой — но для отказа этого достаточно)."""
+    ids = set()
+    u = verify_telegram_init_data(request.headers.get("X-Telegram-Init-Data", ""))
+    if u:
+        ids.add(u["id"])
+
+    def add(v):
+        try:
+            v = int(v)
+            if v > 0:
+                ids.add(v)
+        except (TypeError, ValueError):
+            pass
+    for k in ("tg_id", "telegram_id"):
+        add(request.args.get(k))
+    if request.method in ("POST", "PUT", "DELETE") and request.mimetype == "application/json" \
+            and (request.content_length or 0) <= 1024 * 1024:
+        data = request.get_json(force=True, silent=True)
+        if isinstance(data, dict):
+            tu = data.get("tg_user")
+            if isinstance(tu, dict):
+                add(tu.get("id"))
+            for k in ("tg_id", "telegram_id", "customer_chat_id"):
+                add(data.get(k))
+    return ids
+
+
+BLOCKED_MESSAGE = "Доступ к магазину для этого аккаунта закрыт."
+
+
+@app.before_request
+def blacklist_gate():
+    """Заблокированным не отвечает ни один клиентский API (админский API и вебхук не затрагиваются)."""
+    p = request.path
+    if not p.startswith("/api/") or p.startswith("/api/admin"):
+        return None
+    try:
+        if any(is_blocked(i) for i in _claimed_tg_ids()):
+            return jsonify({"error": BLOCKED_MESSAGE, "blocked": True}), 403
+    except Exception:
+        log.exception("blacklist_gate")
+    return None
+
+
+@app.route("/api/access", methods=["GET"])
+def access_check():
+    """Мини-апп спрашивает при запуске. Заблокированного отсекает blacklist_gate (403 + blocked)."""
+    return jsonify({"blocked": False})
 
 
 def _tg_display_name(user):
@@ -2144,10 +2453,871 @@ def admin_reset_product_ratings(pid):
     return jsonify({"ok": True, "product_id": pid, "deleted": deleted, "rating_avg": 0, "rating_count": 0})
 
 
+
+# =====================================================================
+#  РАССЫЛКИ: учёт тех, кто запускал бота, и массовая отправка из админки
+# =====================================================================
+
+def register_bot_user(user):
+    """Запоминает человека, написавшего боту (идемпотентно). Любая ошибка глушится — бот не должен падать."""
+    try:
+        if user is None or getattr(user, "is_bot", False):
+            return
+        tg_id = int(user.id)
+        if tg_id <= 0:
+            return
+        now = datetime.now(timezone.utc)
+        with DocSession() as db:
+            try:
+                row = db.query(BotUser).filter(BotUser.telegram_id == tg_id).first()
+                if row is None:
+                    db.add(BotUser(telegram_id=tg_id, username=(user.username or None),
+                                   first_name=(user.first_name or "")[:64], first_seen=now, last_seen=now))
+                else:
+                    row.last_seen = now
+                    row.is_blocked = False          # раз пишет — значит бот не заблокирован
+                    if user.username:
+                        row.username = user.username
+                    if user.first_name:
+                        row.first_name = user.first_name[:64]
+                db.commit()
+            except IntegrityError:
+                db.rollback()                       # параллельный апдейт успел вставить строку
+            except Exception:
+                db.rollback()
+                raise
+    except Exception:
+        log.exception("Не удалось сохранить пользователя бота")
+
+
+def _set_user_blocked(tg_id, blocked):
+    try:
+        with DocSession() as db:
+            db.query(BotUser).filter(BotUser.telegram_id == tg_id).update(
+                {"is_blocked": bool(blocked)}, synchronize_session=False)
+            db.commit()
+    except Exception:
+        log.exception("Не удалось обновить статус пользователя %s", tg_id)
+
+
+def backfill_bot_users_once(flag="bot_users_backfill_v1"):
+    """Разово переносит в bot_users всех, кого магазин уже знает (заказы, отзывы, вопросы, баллы, оценки):
+    они точно запускали бота раньше, чем появился учёт. Дальше база наполняется сама."""
+    try:
+        with DocSession() as db:
+            if db.get(Meta, flag) is not None:
+                return
+        ids = set()
+        for o in _load_docs(Order):
+            try:
+                if o.get("customer_chat_id"):
+                    ids.add(int(o["customer_chat_id"]))
+            except (TypeError, ValueError):
+                pass
+        for q in _load_docs(Question):
+            for k in ("customer_chat_id", "chat_id", "telegram_id"):
+                try:
+                    if q.get(k):
+                        ids.add(int(q[k]))
+                except (TypeError, ValueError):
+                    pass
+        with DocSession() as db:
+            for model in (Review, LoyaltyUser, ProductRating):
+                for (tid,) in db.query(model.telegram_id).distinct().all():
+                    if tid:
+                        ids.add(int(tid))
+            ids = {i for i in ids if i > 0}
+            known = {t for (t,) in db.query(BotUser.telegram_id).all()}
+            now = datetime.now(timezone.utc)
+            for tid in ids - known:
+                db.add(BotUser(telegram_id=tid, first_seen=now, last_seen=now))
+            db.add(Meta(key=flag, value=str(len(ids))))
+            db.commit()
+        log.info("Рассылки: в список получателей добавлено %s известных покупателей", len(ids))
+    except Exception:
+        log.exception("Не удалось перенести покупателей в список рассылки")
+
+
+@bot.my_chat_member_handler()
+def on_my_chat_member(update: types.ChatMemberUpdated):
+    """Telegram сообщает, когда человек блокирует бота или разблокирует его."""
+    try:
+        if update.chat.type != "private":
+            return
+        status = update.new_chat_member.status
+        if status == "kicked":
+            _set_user_blocked(update.chat.id, True)
+        elif status == "member":
+            register_bot_user(update.from_user)
+            _set_user_blocked(update.chat.id, False)
+    except Exception:
+        log.exception("my_chat_member")
+
+
+BROADCAST_RATE = 25                 # сообщений в секунду (лимит Telegram — около 30)
+BROADCAST_TEXT_MAX = 4000
+BROADCAST_CAPTION_MAX = 1024
+_BC_CANCEL = set()                  # id рассылок, которые просят остановить
+_BC_LOCK = threading.Lock()
+_BC_ALLOWED_TAGS = ("b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre", "tg-spoiler")
+
+
+def broadcast_html(text):
+    """Безопасный HTML для Telegram: всё экранируем, затем возвращаем только разрешённые теги
+    (<b>, <i>, <u>, <s>, <code>, <a href="https://…">). Пользовательский ввод не может сломать разметку."""
+    import html as _html
+    s = _html.escape(text or "", quote=False)
+    for t in _BC_ALLOWED_TAGS:
+        s = re.sub(r"&lt;(/?)%s&gt;" % re.escape(t), r"<\1%s>" % t, s, flags=re.I)
+    s = re.sub(r'&lt;a\s+href=(?:"|&quot;)(https?://[^\s"<>&]+?)(?:"|&quot;)&gt;', r'<a href="\1">', s, flags=re.I)
+    s = re.sub(r"&lt;/a&gt;", "</a>", s, flags=re.I)
+    return s
+
+
+def _strip_tags(s):
+    return re.sub(r"</?[a-zA-Z-]+[^>]*>", "", s or "")
+
+
+def broadcast_keyboard(bc):
+    mode = bc.get("button_mode") or "catalog"
+    if mode == "none":
+        return None
+    kb = types.InlineKeyboardMarkup()
+    label = (bc.get("button_text") or "").strip() or ("🛒 Открыть каталог" if mode == "catalog" else "Подробнее")
+    if mode == "catalog":
+        if not BASE_URL:
+            return None
+        kb.add(types.InlineKeyboardButton(text=label, web_app=types.WebAppInfo(url=BASE_URL + "/")))
+    else:
+        url = (bc.get("button_url") or "").strip()
+        if not url:
+            return None
+        kb.add(types.InlineKeyboardButton(text=label, url=url))
+    return kb
+
+
+def _load_broadcast_photo(image):
+    """Возвращает то, что можно передать в send_photo: (bytes) для фото из базы, str — для внешней ссылки."""
+    if not image:
+        return None
+    if image.startswith("/uploads/"):
+        name = image.rsplit("/", 1)[-1]
+        with DocSession() as db:
+            img = db.get(StoredImage, name)
+            if img is None:
+                return None
+            return (name, bytes(img.data))
+    return image
+
+
+class _BcSender:
+    """Отправляет одно и то же сообщение многим людям. Фото загружается один раз, дальше — по file_id."""
+
+    def __init__(self, bc, sender_bot):
+        self.bot = sender_bot
+        self.kb = broadcast_keyboard(bc)
+        self.text = broadcast_html(bc.get("text") or "")
+        self.plain = _strip_tags(bc.get("text") or "")
+        photo = _load_broadcast_photo(bc.get("image"))
+        self.photo = photo
+        self.file_id = None
+        self.long_text = len(self.plain) > BROADCAST_CAPTION_MAX
+
+    def _photo_arg(self):
+        if self.file_id:
+            return self.file_id
+        if isinstance(self.photo, tuple):
+            import io as _io
+            bio = _io.BytesIO(self.photo[1])
+            bio.name = self.photo[0]
+            return bio
+        return self.photo
+
+    def _send_photo(self, chat_id, caption, markup):
+        for parse_mode, cap in (("HTML", caption), (None, _strip_tags(caption))):
+            try:
+                msg = self.bot.send_photo(chat_id, self._photo_arg(), caption=cap or None,
+                                          parse_mode=parse_mode, reply_markup=markup)
+                if not self.file_id and getattr(msg, "photo", None):
+                    self.file_id = msg.photo[-1].file_id
+                return
+            except telebot.apihelper.ApiTelegramException as e:
+                if parse_mode == "HTML" and e.error_code == 400 and "parse entities" in str(e).lower():
+                    continue
+                raise
+
+    def _send_text(self, chat_id, text, markup):
+        try:
+            self.bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup,
+                                  disable_web_page_preview=True)
+        except telebot.apihelper.ApiTelegramException as e:
+            if e.error_code == 400 and "parse entities" in str(e).lower():
+                self.bot.send_message(chat_id, self.plain, reply_markup=markup, disable_web_page_preview=True)
+            else:
+                raise
+
+    def send(self, chat_id):
+        if self.photo is not None and not self.long_text:
+            self._send_photo(chat_id, self.text, self.kb)
+        elif self.photo is not None:           # текст длиннее подписи к фото: фото, затем текст с кнопкой
+            self._send_photo(chat_id, "", None)
+            self._send_text(chat_id, self.text, self.kb)
+        else:
+            self._send_text(chat_id, self.text, self.kb)
+
+
+def _bc_classify(err):
+    """blocked — человек недоступен (блок/удалён); retry — подождать; fail — прочая ошибка."""
+    code = getattr(err, "error_code", None)
+    desc = str(err).lower()
+    if code == 429:
+        try:
+            wait = int(getattr(err, "result_json", {}).get("parameters", {}).get("retry_after", 5))
+        except Exception:
+            wait = 5
+        return "retry", min(max(wait, 1), 60)
+    if code == 403 or (code == 400 and any(x in desc for x in ("chat not found", "user is deactivated", "bot was blocked"))):
+        return "blocked", 0
+    return "fail", 0
+
+
+def _bc_update(bc_id, **fields):
+    try:
+        with DocSession() as db:
+            db.query(Broadcast).filter(Broadcast.id == bc_id).update(fields, synchronize_session=False)
+            db.commit()
+    except Exception:
+        log.exception("Не удалось обновить ход рассылки %s", bc_id)
+
+
+def _run_broadcast(bc_id, snapshot, recipients):
+    """Фоновая отправка: ~25 сообщений в секунду, паузы при 429, блокировки помечаются в bot_users."""
+    sent = failed = blocked = 0
+    status = "done"
+    try:
+        sender = _BcSender(snapshot, telebot.TeleBot(BOT_TOKEN, threaded=False))
+        interval = 1.0 / BROADCAST_RATE
+        for n, tg_id in enumerate(recipients, 1):
+            if bc_id in _BC_CANCEL:
+                status = "cancelled"
+                break
+            started = time.time()
+            for attempt in range(3):
+                try:
+                    sender.send(tg_id)
+                    sent += 1
+                    break
+                except telebot.apihelper.ApiTelegramException as e:
+                    kind, wait = _bc_classify(e)
+                    if kind == "retry" and attempt < 2:
+                        time.sleep(wait)
+                        continue
+                    if kind == "blocked":
+                        blocked += 1
+                        _set_user_blocked(tg_id, True)
+                    else:
+                        failed += 1
+                        log.warning("Рассылка %s: ошибка для %s: %s", bc_id, tg_id, e)
+                    break
+                except Exception:
+                    failed += 1
+                    log.exception("Рассылка %s: сбой отправки для %s", bc_id, tg_id)
+                    break
+            if n % 20 == 0:
+                _bc_update(bc_id, sent=sent, failed=failed, blocked=blocked)
+            spare = interval - (time.time() - started)
+            if spare > 0:
+                time.sleep(spare)
+    except Exception:
+        log.exception("Рассылка %s остановилась из-за ошибки", bc_id)
+        status = "interrupted"
+    finally:
+        _BC_CANCEL.discard(bc_id)
+        _bc_update(bc_id, sent=sent, failed=failed, blocked=blocked, status=status,
+                   finished_at=datetime.now(timezone.utc))
+
+
+def mark_stale_broadcasts():
+    """Если сервер перезапустился посреди рассылки, поток исчез — не оставляем её «идущей»."""
+    try:
+        with DocSession() as db:
+            db.query(Broadcast).filter(Broadcast.status == "running").update(
+                {"status": "interrupted", "finished_at": datetime.now(timezone.utc)}, synchronize_session=False)
+            db.commit()
+    except Exception:
+        log.exception("Не удалось обновить зависшие рассылки")
+
+
+def _bc_out(b):
+    def iso(d):
+        if d is None:
+            return None
+        return (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d).isoformat()
+    return {"id": b.id, "text": b.text, "image": b.image or "", "button_mode": b.button_mode,
+            "button_text": b.button_text or "", "button_url": b.button_url or "", "status": b.status,
+            "total": b.total, "sent": b.sent, "failed": b.failed, "blocked": b.blocked,
+            "created_at": iso(b.created_at), "finished_at": iso(b.finished_at)}
+
+
+def _bc_clean(data):
+    """Проверяет и нормализует тело запроса рассылки."""
+    text = str(data.get("text") or "").strip()
+    image = sanitize_ann_image(data.get("image"))
+    if not text and not image:
+        abort(400, description="Добавьте текст или фото")
+    if len(text) > BROADCAST_TEXT_MAX:
+        abort(400, description=f"Текст слишком длинный (максимум {BROADCAST_TEXT_MAX} символов)")
+    mode = str(data.get("button_mode") or "catalog")
+    if mode not in ("catalog", "link", "none"):
+        abort(400, description="Некорректный тип кнопки")
+    button_text = " ".join(str(data.get("button_text") or "").split())[:64]
+    button_url = ""
+    if mode == "link":
+        button_url = sanitize_ann_link(data.get("button_url"))
+        if not button_url:
+            abort(400, description="Укажите ссылку для кнопки")
+    if mode == "catalog" and not BASE_URL:
+        abort(400, description="Кнопка каталога недоступна: не задан WEBHOOK_URL")
+    return {"text": text, "image": image, "button_mode": mode,
+            "button_text": button_text, "button_url": button_url}
+
+
+@app.route("/api/admin/broadcasts/stats", methods=["GET"])
+def admin_broadcast_stats():
+    require_admin()
+    with DocSession() as db:
+        total = db.query(func.count(BotUser.id)).scalar() or 0
+        blocked = db.query(func.count(BotUser.id)).filter(BotUser.is_blocked.is_(True)).scalar() or 0
+    return jsonify({"total": total, "active": total - blocked, "blocked": blocked})
+
+
+@app.route("/api/admin/broadcasts", methods=["GET"])
+def admin_get_broadcasts():
+    require_admin()
+    with DocSession() as db:
+        rows = db.query(Broadcast).order_by(Broadcast.id.desc()).limit(30).all()
+        return jsonify([_bc_out(b) for b in rows])
+
+
+@app.route("/api/admin/broadcasts/test", methods=["POST"])
+def admin_broadcast_test():
+    """Пробная отправка только администраторам — посмотреть, как выглядит пост."""
+    require_admin()
+    bc = _bc_clean(request.get_json(force=True, silent=True) or {})
+    if not ADMIN_CHAT_IDS:
+        abort(400, description="ADMIN_CHAT_ID не задан — некому отправить пробное сообщение")
+    sender = _BcSender(bc, telebot.TeleBot(BOT_TOKEN, threaded=False))
+    ok = 0
+    last_err = ""
+    for tg_id in ADMIN_CHAT_IDS:
+        try:
+            sender.send(tg_id)
+            ok += 1
+        except Exception as e:
+            last_err = str(e)
+            log.warning("Пробная рассылка: %s: %s", tg_id, e)
+    if not ok:
+        abort(400, description=f"Не удалось отправить пробное сообщение. Откройте бота и нажмите /start. {last_err}"[:300])
+    return jsonify({"ok": True, "sent": ok})
+
+
+@app.route("/api/admin/broadcasts", methods=["POST"])
+def admin_create_broadcast():
+    require_admin()
+    bc = _bc_clean(request.get_json(force=True, silent=True) or {})
+    with _BC_LOCK:
+        with DocSession() as db:
+            if db.query(Broadcast).filter(Broadcast.status == "running").first():
+                abort(409, description="Другая рассылка ещё идёт. Дождитесь окончания или остановите её.")
+            _bl = blocked_ids(force=True)
+            recipients = [t for (t,) in db.query(BotUser.telegram_id)
+                          .filter(BotUser.is_blocked.is_(False)).order_by(BotUser.id).all()
+                          if t not in _bl]
+            if not recipients:
+                abort(400, description="Пока некому отправлять: в базе нет ни одного пользователя бота")
+            row = Broadcast(text=bc["text"], image=bc["image"] or None, button_mode=bc["button_mode"],
+                            button_text=bc["button_text"] or None, button_url=bc["button_url"] or None,
+                            status="running", total=len(recipients))
+            db.add(row)
+            db.commit()
+            out = _bc_out(row)
+    threading.Thread(target=_run_broadcast, args=(out["id"], bc, recipients), daemon=True,
+                     name=f"broadcast-{out['id']}").start()
+    return jsonify(out), 201
+
+
+@app.route("/api/admin/broadcasts/<int:bid>/cancel", methods=["POST"])
+def admin_cancel_broadcast(bid):
+    require_admin()
+    with DocSession() as db:
+        row = db.get(Broadcast, bid)
+        if row is None:
+            abort(404, description="Рассылка не найдена")
+        if row.status != "running":
+            return jsonify(_bc_out(row))
+    _BC_CANCEL.add(bid)
+    return jsonify({"ok": True})
+
+
+
+# =====================================================================
+#  БРОШЕННЫЕ КОРЗИНЫ: мини-приложение присылает состав корзины, бот напоминает в личку
+# =====================================================================
+
+CART_REMINDERS_ON = (os.environ.get("CART_REMINDERS", "1").strip().lower() not in ("0", "false", "no", "off"))
+try:
+    CART_REMINDER_MINUTES = max(5, int(os.environ.get("CART_REMINDER_MINUTES", "30")))   # через сколько минут тишины напомнить
+except ValueError:
+    CART_REMINDER_MINUTES = 30
+CART_REMINDER_MAX_AGE_H = 24        # старше суток корзину уже не трогаем
+CART_REMINDER_COOLDOWN_H = 20       # одному человеку — не чаще раза за это время
+CART_QUIET_FROM, CART_QUIET_TO = 22, 9   # ночью (по времени магазина) не беспокоим: напомним утром
+CART_LOOP_SECONDS = 120
+
+
+def _clean_cart_items(raw):
+    if not isinstance(raw, list):
+        abort(400, description="Некорректная корзина")
+    out = []
+    for it in raw[:30]:
+        if not isinstance(it, dict):
+            continue
+        try:
+            pid = int(it.get("id"))
+            qty = int(it.get("qty"))
+        except (TypeError, ValueError):
+            continue
+        if pid <= 0 or not (1 <= qty <= 99):
+            continue
+        out.append({"id": pid, "size": str(it.get("size") or "")[:64], "qty": qty})
+    return out
+
+
+@app.route("/api/cart", methods=["GET"])
+def get_saved_cart():
+    """Сохранённая корзина — мини-приложение восстанавливает её после повторного открытия."""
+    user = require_tg_user()
+    with DocSession() as db:
+        row = db.query(AbandonedCart).filter(AbandonedCart.telegram_id == user["id"]).first()
+        resp = jsonify({"items": list(row.items) if row else []})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/cart", methods=["POST"])
+def save_cart():
+    user = require_tg_user()
+    data = request.get_json(force=True, silent=True) or {}
+    items = _clean_cart_items(data.get("items"))
+    now = datetime.now(timezone.utc)
+    with DocSession() as db:
+        try:
+            row = db.query(AbandonedCart).filter(AbandonedCart.telegram_id == user["id"]).first()
+            if not items:
+                if row is not None:
+                    db.delete(row)
+            elif row is None:
+                db.add(AbandonedCart(telegram_id=user["id"], items=items, updated_at=now, reminded=False))
+            elif row.items != items:                    # изменился состав — это новая активность
+                row.items = items
+                row.updated_at = now
+                row.reminded = False
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        except Exception:
+            db.rollback()
+            log.exception("Не удалось сохранить корзину")
+            return jsonify({"error": "Не удалось сохранить корзину"}), 500
+    return jsonify({"ok": True})
+
+
+def clear_saved_cart(tg_id):
+    """Заказ оформлен — напоминать больше не о чем."""
+    try:
+        if not tg_id:
+            return
+        with DocSession() as db:
+            db.query(AbandonedCart).filter(AbandonedCart.telegram_id == int(tg_id)).delete(synchronize_session=False)
+            db.commit()
+    except Exception:
+        log.exception("Не удалось очистить сохранённую корзину")
+
+
+def _cart_lines(items):
+    """Актуальные позиции корзины по текущему каталогу: (строки текста, сумма). Нет в наличии/удалённые — пропускаем."""
+    by_id = {p.get("id"): p for p in load_products()}
+    lines, total = [], 0
+    for it in items:
+        p = by_id.get(it.get("id"))
+        if not p:
+            continue
+        qty = int(it.get("qty") or 1)
+        variants = p.get("variants") if isinstance(p.get("variants"), list) else None
+        if variants:
+            v = next((x for x in variants if x.get("name") == it.get("size")), None)
+            if v is None:
+                continue
+            stock = v.get("stock")
+        else:
+            stock = p.get("stock")
+        try:
+            if stock is not None and stock != "":
+                if int(stock) <= 0:
+                    continue
+                qty = min(qty, int(stock))
+        except (TypeError, ValueError):
+            pass
+        try:
+            price = int(float(p.get("price") or 0))
+        except (TypeError, ValueError):
+            price = 0
+        label = p.get("name") or "Товар"
+        if it.get("size"):
+            label += f" ({it['size']})"
+        lines.append((label, qty, price))
+        total += price * qty
+    return lines, total
+
+
+def _cart_reminder_text(lines, total):
+    import html as _html
+    shown = lines[:5]
+    rows = "\n".join(f"• {_html.escape(n)} × {q}" for n, q, _ in shown)
+    if len(lines) > len(shown):
+        rows += f"\n…и ещё {len(lines) - len(shown)}"
+    return ("🛒 <b>Вы оставили товары в корзине</b>\n\n"
+            f"{rows}\n\n"
+            f"Сумма: <b>{fmt_price(total)}</b>\n\n"
+            "Ваши товары ждут вас — хотите завершить заказ?")
+
+
+def _in_quiet_hours():
+    h = _shop_now().hour
+    return h >= CART_QUIET_FROM or h < CART_QUIET_TO
+
+
+def process_cart_reminders():
+    """Один проход: находит корзины, к которым не прикасались ≥ CART_REMINDER_MINUTES, и шлёт одно напоминание."""
+    if not CART_REMINDERS_ON or not BASE_URL or _in_quiet_hours():
+        return 0
+    now = datetime.now(timezone.utc)
+    due_before = now - timedelta(minutes=CART_REMINDER_MINUTES)
+    too_old = now - timedelta(hours=CART_REMINDER_MAX_AGE_H)
+    cooldown = now - timedelta(hours=CART_REMINDER_COOLDOWN_H)
+    with DocSession() as db:
+        rows = [(r.id, r.telegram_id, list(r.items), r.last_reminded_at) for r in
+                db.query(AbandonedCart).filter(AbandonedCart.reminded.is_(False),
+                                               AbandonedCart.updated_at <= due_before,
+                                               AbandonedCart.updated_at >= too_old).limit(200).all()]
+    sent = 0
+    for rid, tg_id, items, last_rem in rows:
+        # «захватываем» строку: если параллельно уже обработали или человек изменил корзину — пропускаем
+        with DocSession() as db:
+            try:
+                n = db.query(AbandonedCart).filter(AbandonedCart.id == rid, AbandonedCart.reminded.is_(False),
+                                                   AbandonedCart.updated_at <= due_before).update(
+                    {"reminded": True}, synchronize_session=False)
+                db.commit()
+            except Exception:
+                db.rollback()
+                continue
+        if not n:
+            continue
+        try:
+            lr = last_rem
+            if lr is not None and lr.tzinfo is None:
+                lr = lr.replace(tzinfo=timezone.utc)
+            if lr is not None and lr > cooldown:
+                continue                                   # недавно уже напоминали
+            with DocSession() as db:
+                blocked = db.query(BotUser.id).filter(BotUser.telegram_id == tg_id, BotUser.is_blocked.is_(True)).first()
+            if blocked:
+                continue
+            lines, total = _cart_lines(items)
+            if not lines:
+                clear_saved_cart(tg_id)                   # всё разобрали или убрали из каталога
+                continue
+            kb = types.InlineKeyboardMarkup()
+            kb.add(types.InlineKeyboardButton(text="🛒 Завершить заказ", web_app=types.WebAppInfo(url=BASE_URL + "/")))
+            bot.send_message(tg_id, _cart_reminder_text(lines, total), parse_mode="HTML", reply_markup=kb)
+            sent += 1
+            with DocSession() as db:
+                db.query(AbandonedCart).filter(AbandonedCart.id == rid).update(
+                    {"last_reminded_at": datetime.now(timezone.utc)}, synchronize_session=False)
+                db.commit()
+            time.sleep(0.05)
+        except telebot.apihelper.ApiTelegramException as e:
+            kind, _w = _bc_classify(e)
+            if kind == "blocked":
+                _set_user_blocked(tg_id, True)
+                clear_saved_cart(tg_id)
+            else:
+                log.warning("Напоминание о корзине для %s не отправлено: %s", tg_id, e)
+        except Exception:
+            log.exception("Напоминание о корзине для %s", tg_id)
+    return sent
+
+
+def _cart_reminder_loop():
+    while True:
+        time.sleep(CART_LOOP_SECONDS)
+        try:
+            process_cart_reminders()
+        except Exception:
+            log.exception("Цикл напоминаний о корзинах")
+
+
+def start_cart_reminders():
+    if not CART_REMINDERS_ON:
+        log.info("Напоминания о брошенных корзинах выключены (CART_REMINDERS=0)")
+        return
+    threading.Thread(target=_cart_reminder_loop, daemon=True, name="cart-reminders").start()
+
+
+
+# =====================================================================
+#  «СООБЩИТЬ О ПОСТУПЛЕНИИ» и МИНИМАЛЬНАЯ СУММА ЗАКАЗА
+# =====================================================================
+
+def _stock_ok(stock):
+    """Есть ли товар: учёт не ведётся (None) или остаток больше нуля."""
+    if stock is None or stock == "":
+        return True
+    try:
+        return int(stock) > 0
+    except (TypeError, ValueError):
+        return True
+
+
+def _avail_map(products):
+    """{(id товара, вкус или ""): есть ли в наличии}."""
+    m = {}
+    for p in products:
+        pid = p.get("id")
+        vs = p.get("variants")
+        if isinstance(vs, list) and vs:
+            for v in vs:
+                m[(pid, v.get("name"))] = _stock_ok(v.get("stock"))
+        else:
+            m[(pid, "")] = _stock_ok(p.get("stock"))
+    return m
+
+
+def queue_restock_notifications(old_items, new_items):
+    """Сравнивает каталог до и после сохранения; для позиций, у которых остаток стал >0, запускает рассылку подписчикам.
+    Ловит все способы пополнить склад: правка товара, остаток по вкусам, возврат остатка при отмене заказа."""
+    before, after = _avail_map(old_items), _avail_map(new_items)
+    restocked = [k for k, ok in after.items() if ok and before.get(k) is False]
+    if not restocked:
+        return
+    by_id = {p.get("id"): p for p in new_items}
+    threading.Thread(target=_notify_restocked, args=(restocked, by_id), daemon=True, name="restock-notify").start()
+
+
+def _variant_stock_of(p, size):
+    vs = p.get("variants")
+    if isinstance(vs, list) and vs:
+        v = next((x for x in vs if x.get("name") == size), None)
+        return v.get("stock") if v else None
+    return p.get("stock")
+
+
+def _restock_text(p, size):
+    import html as _html
+    name = _html.escape(p.get("name") or "Товар")
+    if size:
+        name += f" · {_html.escape(size)}"
+    text = f"🔔 <b>Товар снова в наличии!</b>\n\n{name}"
+    try:
+        text += f"\nЦена: <b>{fmt_price(int(float(p.get('price') or 0)))}</b>"
+    except (TypeError, ValueError):
+        pass
+    stock = _variant_stock_of(p, size)
+    try:
+        if stock is not None and stock != "" and int(stock) <= 10:
+            text += f"\nОсталось: {int(stock)} шт. — успейте оформить заказ"
+    except (TypeError, ValueError):
+        pass
+    return text
+
+
+def _notify_restocked(keys, by_id):
+    sender = telebot.TeleBot(BOT_TOKEN, threaded=False)
+    for pid, size in keys:
+        p = by_id.get(pid)
+        if not p:
+            continue
+        try:
+            with DocSession() as db:
+                subs = [(s.id, s.telegram_id) for s in db.query(StockSubscription)
+                        .filter(StockSubscription.product_id == pid, StockSubscription.size == (size or "")).all()]
+        except Exception:
+            log.exception("Не удалось прочитать подписки на поступление")
+            continue
+        if not subs:
+            continue
+        kb = None
+        if BASE_URL:
+            kb = types.InlineKeyboardMarkup()
+            kb.add(types.InlineKeyboardButton(text="🛒 Открыть магазин", web_app=types.WebAppInfo(url=BASE_URL + "/")))
+        text = _restock_text(p, size)
+        for sub_id, tg_id in subs:
+            for attempt in range(3):
+                try:
+                    sender.send_message(tg_id, text, parse_mode="HTML", reply_markup=kb)
+                    break
+                except telebot.apihelper.ApiTelegramException as e:
+                    kind, wait = _bc_classify(e)
+                    if kind == "retry" and attempt < 2:
+                        time.sleep(wait)
+                        continue
+                    if kind == "blocked":
+                        _set_user_blocked(tg_id, True)
+                    else:
+                        log.warning("Уведомление о поступлении для %s не отправлено: %s", tg_id, e)
+                    break
+                except Exception:
+                    log.exception("Уведомление о поступлении для %s", tg_id)
+                    break
+            try:                                   # подписка одноразовая: после уведомления (или блокировки) удаляем
+                with DocSession() as db:
+                    db.query(StockSubscription).filter(StockSubscription.id == sub_id).delete(synchronize_session=False)
+                    db.commit()
+            except Exception:
+                log.exception("Не удалось удалить подписку %s", sub_id)
+            time.sleep(0.05)
+
+
+def _clean_sub_target(data):
+    """Проверяет product_id и вкус; возвращает (товар, канонический вкус или "")."""
+    try:
+        pid = int(data.get("product_id"))
+    except (TypeError, ValueError):
+        abort(400, description="Товар не найден")
+    p = next((x for x in load_products() if x.get("id") == pid), None)
+    if p is None:
+        abort(404, description="Товар не найден")
+    if p.get("variants"):
+        v = find_variant(p, data.get("size"))
+        if v is None:
+            abort(400, description="Выберите вкус")
+        return p, v["name"]
+    return p, ""
+
+
+@app.route("/api/stock-subscriptions", methods=["GET"])
+def my_stock_subscriptions():
+    user = require_tg_user()
+    with DocSession() as db:
+        rows = db.query(StockSubscription).filter(StockSubscription.telegram_id == user["id"]).all()
+        resp = jsonify([{"product_id": r.product_id, "size": r.size} for r in rows])
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/stock-subscriptions", methods=["POST"])
+def add_stock_subscription():
+    user = require_tg_user()
+    p, size = _clean_sub_target(request.get_json(force=True, silent=True) or {})
+    if _avail_map([p]).get((p.get("id"), size)) is not False:
+        abort(400, description="Этот товар уже в наличии — можно заказывать")
+    with DocSession() as db:
+        try:
+            exists = db.query(StockSubscription).filter(
+                StockSubscription.telegram_id == user["id"], StockSubscription.product_id == p["id"],
+                StockSubscription.size == size).first()
+            if exists is None:
+                total = db.query(func.count(StockSubscription.id)).filter(
+                    StockSubscription.telegram_id == user["id"]).scalar() or 0
+                if total >= 50:
+                    abort(400, description="Слишком много подписок — отмените ненужные")
+                db.add(StockSubscription(telegram_id=user["id"], product_id=p["id"], size=size))
+                db.commit()
+        except IntegrityError:
+            db.rollback()
+    return jsonify({"ok": True, "product_id": p["id"], "size": size})
+
+
+@app.route("/api/stock-subscriptions", methods=["DELETE"])
+def remove_stock_subscription():
+    user = require_tg_user()
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        pid = int(data.get("product_id"))
+    except (TypeError, ValueError):
+        abort(400, description="Товар не найден")
+    size = " ".join(str(data.get("size") or "").split())
+    with DocSession() as db:
+        q = db.query(StockSubscription).filter(StockSubscription.telegram_id == user["id"],
+                                               StockSubscription.product_id == pid)
+        # вкус сверяем без учёта регистра, как и при подписке
+        for r in q.all():
+            if r.size.casefold() == size.casefold():
+                db.delete(r)
+        db.commit()
+    return jsonify({"ok": True})
+
+
+# --- Минимальная сумма заказа (настраивается в админке) ----------------------
+
+def get_min_order():
+    """{"amount": рубли (0 — без ограничения), "pickup": действует ли и на самовывоз}."""
+    try:
+        with DocSession() as db:
+            a, p = db.get(Meta, "min_order_amount"), db.get(Meta, "min_order_pickup")
+            amount = int(a.value) if a is not None and str(a.value or "").strip().isdigit() else 0
+            return {"amount": amount, "pickup": bool(p is not None and p.value == "1")}
+    except Exception:
+        log.exception("Не удалось прочитать минимальную сумму заказа")
+        return {"amount": 0, "pickup": False}
+
+
+def _set_meta(db, key, value):
+    row = db.get(Meta, key)
+    if row is None:
+        db.add(Meta(key=key, value=value))
+    else:
+        row.value = value
+
+
+@app.route("/api/admin/settings", methods=["GET"])
+def admin_get_settings():
+    require_admin()
+    m = get_min_order()
+    return jsonify({"min_order_amount": m["amount"], "min_order_pickup": m["pickup"]})
+
+
+@app.route("/api/admin/settings", methods=["PUT"])
+def admin_update_settings():
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    raw = data.get("min_order_amount")
+    try:
+        amount = 0 if raw in (None, "") else int(float(raw))
+    except (TypeError, ValueError):
+        abort(400, description="Сумма должна быть числом")
+    if amount < 0 or amount > 1_000_000:
+        abort(400, description="Сумма должна быть от 0 до 1 000 000 ₽")
+    pickup = bool(data.get("min_order_pickup"))
+    with DocSession() as db:
+        try:
+            _set_meta(db, "min_order_amount", str(amount))
+            _set_meta(db, "min_order_pickup", "1" if pickup else "0")
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("Не удалось сохранить настройки")
+            return jsonify({"error": "Не удалось сохранить настройки"}), 500
+    return jsonify({"min_order_amount": amount, "min_order_pickup": pickup})
+
+
 # --- Telegram handlers -------------------------------------------------
 
 @bot.message_handler(commands=["start"])
 def cmd_start(message: types.Message):
+    if message.chat.type == "private":
+        register_bot_user(message.from_user)
     if not BASE_URL:
         bot.send_message(
             message.chat.id,
@@ -2221,7 +3391,8 @@ def public_config():
     return jsonify({"contact": SHOP_CONTACT, "channel_url": CHANNEL_URL, "reviews_url": REVIEWS_URL, "delivery_fee": DELIVERY_FEE,
                     "free_delivery_from": FREE_DELIVERY_FROM, "pickup_points": PICKUP_POINTS,
                     "cashback_percent": CASHBACK_PERCENT, "max_points_percent": MAX_POINTS_PERCENT,
-                    "point_value": POINT_VALUE, "payment_info": payment_info()})
+                    "point_value": POINT_VALUE, "payment_info": payment_info(),
+                    "min_order": get_min_order()["amount"], "min_order_pickup": get_min_order()["pickup"]})
 
 
 @app.route("/api/districts", methods=["GET"])
@@ -2512,7 +3683,8 @@ def notify_admins_receipt(o, raw, ctype, fname):
         if not sent:
             text += "\n\n⚠️ Чек не удалось переслать в Telegram — откройте его в админ-панели (вкладка «Заказы»)."
         try:
-            bot.send_message(admin_id, text, reply_markup=order_keyboard(oid, transfer=True))
+            bot.send_message(admin_id, text, reply_markup=order_keyboard(oid, transfer=True,
+                                                                        customer_chat_id=o.get("customer_chat_id")))
         except Exception as e:
             log.warning("Не удалось уведомить администратора %s: %s", admin_id, e)
 
@@ -2739,6 +3911,10 @@ def create_order():
     goods_total = subtotal - discount                       # сумма корзины с учётом промокода
     if delivery["mode"] == "delivery":
         delivery["fee"] = delivery_fee_for(goods_total, delivery.get("district_fee"))   # цена района; бесплатно от FREE_DELIVERY_FROM
+    _mo = get_min_order()
+    if _mo["amount"] > 0 and goods_total < _mo["amount"] and (delivery["mode"] == "delivery" or _mo["pickup"]):
+        abort(400, description=(f"Минимальная сумма заказа{' на доставку' if not _mo['pickup'] else ''} — {fmt_price(_mo['amount'])}. "
+                                f"Добавьте товаров ещё на {fmt_price(_mo['amount'] - goods_total)}"))
     points_to_spend = parse_points(data.get("points_to_spend"))
     if points_to_spend:
         if not customer_chat_id:
@@ -2825,6 +4001,7 @@ def create_order():
         order["receipt_token"] = uuid.uuid4().hex      # нужен, чтобы прикрепить чек к этому заказу
     orders.append(order)
     save_orders(orders)
+    clear_saved_cart(customer_chat_id)
 
     if promo:
         promos = load_promos()
@@ -2859,7 +4036,7 @@ def create_order():
 
     if not is_transfer:
         # наличные: заказ сразу уходит администратору с кнопками «Принять / Отклонить»
-        kb = order_keyboard(new_id)
+        kb = order_keyboard(new_id, customer_chat_id=customer_chat_id)
         admin_text = admin_order_text(order)
         for admin_id in ADMIN_CHAT_IDS:
             try:
@@ -3999,6 +5176,86 @@ def admin_loyalty_adjust(tg_id):
                     "delta": delta, "notified": notified})
 
 
+# --- Чёрный список: админ-API --------------------------------------------------
+
+def _blocked_out(b, orders_by_cid):
+    mine = orders_by_cid.get(b.telegram_id, [])
+    return {"telegram_id": b.telegram_id, "username": b.username, "name": b.first_name,
+            "reason": b.reason or "", "blocked_by": b.blocked_by, "blocked_at": _iso(b.blocked_at),
+            "orders_count": len(mine)}
+
+
+@app.route("/api/admin/blacklist", methods=["GET"])
+def admin_get_blacklist():
+    require_admin()
+    try:
+        with DocSession() as db:
+            rows = db.query(BlockedUser).order_by(BlockedUser.blocked_at.desc(), BlockedUser.id.desc()).all()
+        by_cid = {}
+        for o in load_orders():
+            if o.get("customer_chat_id"):
+                by_cid.setdefault(o["customer_chat_id"], []).append(o)
+        return jsonify([_blocked_out(b, by_cid) for b in rows])
+    except Exception:
+        log.exception("Не удалось загрузить чёрный список")
+        return jsonify({"error": "Не удалось загрузить чёрный список"}), 500
+
+
+@app.route("/api/admin/blacklist", methods=["POST"])
+def admin_add_blacklist():
+    """Тело: {telegram_id | username | order_id, reason?}. Клиента находим по ID, @нику или заказу."""
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    reason = data.get("reason")
+    tg_id, username, name = None, None, None
+
+    if data.get("order_id") not in (None, ""):
+        try:
+            oid = int(data.get("order_id"))
+        except (TypeError, ValueError):
+            abort(400, description="Некорректный номер заказа")
+        o = next((x for x in load_orders() if x.get("id") == oid), None)
+        if o is None:
+            abort(404, description="Заказ не найден")
+        tg_id = o.get("customer_chat_id")
+        if not tg_id:
+            abort(400, description="Клиент открыл магазин вне Telegram — у него нет Telegram ID, блокировать нечего")
+        username, name = o.get("customer_username"), o.get("name")
+    else:
+        raw = str(data.get("telegram_id") or data.get("username") or "").strip()
+        if not raw:
+            abort(400, description="Укажите Telegram ID или @username клиента")
+        if raw.lstrip("@").isdigit() and not raw.startswith("@"):
+            tg_id = int(raw)
+        else:
+            uname = raw.lstrip("@").lower()
+            with DocSession() as db:
+                bu = db.query(BotUser).filter(func.lower(BotUser.username) == uname).first()
+                if bu is not None:
+                    tg_id = bu.telegram_id
+            if tg_id is None:
+                for o in load_orders():
+                    if (o.get("customer_username") or "").lower() == uname and o.get("customer_chat_id"):
+                        tg_id = o["customer_chat_id"]
+                        break
+            if tg_id is None:
+                abort(404, description=f"@{uname} не найден среди покупателей. Введите числовой Telegram ID.")
+            username = uname
+
+    ok, err = block_user(tg_id, reason, by="admin", username=username, name=name)
+    if not ok:
+        abort(400, description=err)
+    return jsonify({"ok": True, "telegram_id": int(tg_id)})
+
+
+@app.route("/api/admin/blacklist/<int:tg_id>", methods=["DELETE"])
+def admin_remove_blacklist(tg_id):
+    require_admin()
+    if not unblock_user(tg_id):
+        abort(404, description="Этого клиента нет в чёрном списке")
+    return jsonify({"ok": True})
+
+
 @app.route("/api/admin/questions", methods=["GET"])
 def admin_get_questions():
     require_admin()
@@ -4047,6 +5304,21 @@ def webhook():
     if request.headers.get("content-type") != "application/json":
         abort(403)
     update = telebot.types.Update.de_json(request.get_data().decode("utf-8"))
+    try:                                   # заблокированным бот не отвечает и ничего о них не запоминает
+        _bsrc = update.message or update.callback_query or update.my_chat_member
+        _bu = getattr(_bsrc, "from_user", None)
+        if _bu is not None and is_blocked(_bu.id):
+            return "OK", 200
+    except Exception:
+        log.exception("blacklist in webhook")
+    try:                                   # любое сообщение/кнопка в личке = человек есть в списке рассылки
+        _src = update.message or update.callback_query
+        if _src is not None and getattr(_src, "from_user", None) is not None:
+            _chat = getattr(_src, "chat", None) or getattr(getattr(_src, "message", None), "chat", None)
+            if _chat is None or _chat.type == "private":
+                register_bot_user(_src.from_user)
+    except Exception:
+        log.exception("register in webhook")
     bot.process_new_updates([update])
     return "OK", 200
 
@@ -4068,11 +5340,14 @@ def setup_webhook():
         return
     url = f"{BASE_URL}/webhook/{BOT_TOKEN}"
     bot.remove_webhook()
-    bot.set_webhook(url=url, allowed_updates=["message", "callback_query"])
+    bot.set_webhook(url=url, allowed_updates=["message", "callback_query", "my_chat_member"])
     log.info("Webhook установлен: %s", url)
 
 
+mark_stale_broadcasts()
+backfill_bot_users_once()
 setup_webhook()
+start_cart_reminders()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))

@@ -563,6 +563,22 @@
   .ann-drop span{font-size:22px;line-height:1;}
   .ann-drop:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-dim);}
   .ann-drop.uploading{pointer-events:none;opacity:.7;}
+
+  /* Рассылки */
+  .bc-form{background:var(--card,#0F0A13);border:1.5px solid var(--line);border-radius:16px;padding:16px 16px 18px;margin-bottom:18px;}
+  .bc-form label:first-child{margin-top:4px;}
+  .bc-audience{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:6px;}
+  .bc-audience b{font-family:var(--font-display);font-size:26px;color:var(--accent);}
+  .bc-tools{display:flex;gap:6px;margin:0 0 6px;}
+  .bc-tools .badge-opt{padding:6px 12px;min-width:36px;}
+  .bc-count{text-align:right;margin-top:4px;}
+  .bc-actions{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;}
+  .bc-actions .btn,.bc-actions .btn-outline{flex:1 1 150px;}
+  .bc-bar{height:8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);overflow:hidden;margin:12px 0 6px;position:relative;z-index:1;}
+  .bc-bar>i{display:block;height:100%;background:var(--grad);transition:width .4s var(--ease);}
+  .bc-stats{font-size:12px;color:var(--muted);line-height:1.7;position:relative;z-index:1;}
+  .bc-stats b{color:var(--text);font-weight:600;}
+  .bc-msg{font-size:13px;line-height:1.5;margin-top:8px;white-space:pre-line;position:relative;z-index:1;word-break:break-word;}
   .ann-card-body{display:flex;gap:12px;align-items:flex-start;min-width:0;}
   .ann-card-thumb{width:64px;height:64px;flex:0 0 auto;border-radius:10px;object-fit:cover;border:1.5px solid var(--line);position:relative;z-index:1;}
   .ann-card-main{min-width:0;position:relative;z-index:1;}
@@ -621,6 +637,34 @@
   @media (prefers-reduced-motion:reduce){.rl-hero-av .rl-av{animation:none!important;}}
 
   .topbar{border-bottom:1px solid rgba(168,85,247,.4);}
+
+  /* Товары по категориям */
+  .pc-bar{display:flex;align-items:center;gap:12px;margin-bottom:12px;}
+  .pc-back{flex:0 0 auto;padding:9px 14px;font-size:11px;}
+  .pc-title{font-family:var(--font-display);font-size:20px;letter-spacing:.04em;text-transform:uppercase;overflow-wrap:anywhere;line-height:1.2;}
+  .pc-search{width:100%;height:46px;border-radius:14px;border:1.5px solid var(--line);background:var(--bg-elev);color:var(--text);padding:0 16px;font-family:inherit;font-size:14px;margin-bottom:14px;outline:none;transition:border-color .2s var(--ease);-webkit-appearance:none;appearance:none;}
+  .pc-search:focus{border-color:var(--accent);}
+  .pc-add{width:100%;margin-bottom:14px;}
+  .pc-sec{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:20px 2px 10px;}
+  .pc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;}
+  .pc-tile{position:relative;text-align:left;background:var(--bg-elev);border:1.5px solid var(--line);border-radius:16px;padding:14px 14px 12px;min-height:92px;color:var(--text);cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;gap:10px;overflow:hidden;font-family:inherit;transition:border-color .25s var(--ease),transform .25s var(--ease);animation:cardIn .4s var(--ease) both;-webkit-user-select:none;user-select:none;}
+  .pc-tile::before{content:"";position:absolute;inset:0;background:linear-gradient(135deg,var(--accent-dim),transparent 70%);pointer-events:none;}
+  .pc-tile:active{transform:scale(.98);}
+  @media (hover:hover){.pc-tile:hover{border-color:rgba(144,31,235,.55);transform:translateY(-2px);}}
+  .pc-tile.all{min-height:68px;flex-direction:row;align-items:center;justify-content:space-between;}
+  .pc-tile.off{opacity:.55;}
+  .pc-name{position:relative;font-weight:700;font-size:15px;line-height:1.25;padding-right:34px;overflow-wrap:anywhere;}
+  .pc-tile.all .pc-name{padding-right:0;}
+  .pc-meta{position:relative;font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;}
+  .pc-count{color:var(--text);font-weight:600;}
+  .pc-warn{color:#E8B04A;}
+  .pc-out{color:var(--danger);}
+  .pc-plus{position:absolute;top:10px;right:10px;width:30px;height:30px;border-radius:50%;border:none;padding:0;background:var(--grad);color:var(--on-grad,#fff);font-size:17px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:2;box-shadow:0 4px 14px rgba(144,31,235,.35);}
+  .pc-chips{display:flex;gap:8px;overflow-x:auto;padding:2px 0 12px;scrollbar-width:none;}
+  .pc-chips::-webkit-scrollbar{display:none;}
+  .pc-chip{flex:0 0 auto;border:1.5px solid var(--line);background:var(--bg-elev);color:var(--muted);border-radius:999px;padding:8px 14px;font-family:inherit;font-size:12px;cursor:pointer;white-space:nowrap;}
+  .pc-chip.active{background:var(--grad);border-color:transparent;color:var(--on-grad,#fff);}
+  .pc-chip b{opacity:.75;font-weight:600;margin-left:6px;}
 </style>
 </head>
 <body>
@@ -662,12 +706,15 @@
     <button class="tab-btn" data-tab="reviews">Отзывы<span class="tab-badge" id="reviewsBadge" style="display:none;"></span></button>
     <button class="tab-btn" data-tab="promos">Промокоды</button>
     <button class="tab-btn" data-tab="announcements">Акции и объявления</button>
+    <button class="tab-btn" data-tab="broadcasts">Рассылки</button>
+    <button class="tab-btn" data-tab="blacklist">🛡 Чёрный список</button>
     <span class="tabs-break"></span>
     <button class="tab-btn" data-tab="loyalty">Баллы</button>
     <button class="tab-btn" data-tab="sales">Продажи товаров</button>
     <button class="tab-btn" data-tab="top">Топ товаров</button>
     <button class="tab-btn" data-tab="ratings">Оценки</button>
     <button class="tab-btn" data-tab="districts">Районы</button>
+    <button class="tab-btn" data-tab="settings">Настройки</button>
   </div>
   <div class="muted" id="countLabel"></div>
   <div id="list" style="margin-top:16px;"></div>
@@ -997,25 +1044,33 @@ async function enterApp(){
   document.getElementById('loginView').style.display = 'none';
   document.getElementById('app').style.display = 'block';
   document.getElementById('addBtn').style.display = 'flex';
-  await loadProducts();
   try { await loadCatalog(); } catch(e){}
+  await loadProducts();
+  try { await loadBlacklist(); } catch(e){}
   await loadOrders();
   await loadQuestions();
   await loadReviews();
   await loadPromos();
 }
 
-const TAB_TITLES = { products:'Товары', catalog:'Категории каталога', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', ratings:'Оценки товаров', promos:'Промокоды', announcements:'Акции и объявления', loyalty:'Баллы покупателей', sales:'Продажи товаров', top:'Топ товаров', districts:'Районы доставки' };
+const TAB_TITLES = { products:'Товары', catalog:'Категории каталога', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', ratings:'Оценки товаров', promos:'Промокоды', announcements:'Акции и объявления', broadcasts:'Рассылки', blacklist:'🛡 Чёрный список (Анти-скам)', settings:'Настройки магазина', loyalty:'Баллы покупателей', sales:'Продажи товаров', top:'Топ товаров', districts:'Районы доставки' };
 
 document.querySelectorAll('.tab-btn').forEach(btn=>{
   btn.onclick = async () => {
-    if (btn.dataset.tab === currentTab) return;
+    if (btn.dataset.tab === currentTab){
+      if (currentTab === 'products' && (prodCat !== null || prodQuery)){      // повторный клик — назад к категориям
+        prodCat = null; prodBrand = ''; prodQuery = '';
+        renderList(); window.scrollTo(0, 0);
+      }
+      return;
+    }
     document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
     btn.classList.add('active');
     currentTab = btn.dataset.tab;
     document.getElementById('addBtn').style.display = (currentTab === 'products' || currentTab === 'promos' || currentTab === 'announcements') ? 'flex' : 'none';
     document.getElementById('viewTitle').textContent = TAB_TITLES[currentTab] || '';
     if (currentTab === 'products'){
+      try { await loadCatalog(); } catch(e){}
       await loadProducts();
     } else if (currentTab === 'orders'){
       await loadOrders();
@@ -1049,6 +1104,14 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     } else if (currentTab === 'loyalty'){
       try { await loadLoyalty(); } catch(e){ showToast(e.message); }
       if (currentTab === 'loyalty') renderLoyalty();
+    } else if (currentTab === 'blacklist'){
+      document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
+      try { await loadBlacklist(); } catch(e){ showToast(e.message); blacklist = null; }
+      if (currentTab === 'blacklist') renderBlacklist();
+    } else if (currentTab === 'broadcasts'){
+      openBroadcastsTab();
+    } else if (currentTab === 'settings'){
+      openSettingsTab();
     } else if (currentTab === 'announcements'){
       document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
       try { await loadAnnouncements(); } catch(e){ showToast(e.message); announcements = null; }
@@ -1100,10 +1163,7 @@ function adminCardHTML(p){
 
 function renderList(onlyId){
   const list = document.getElementById('list');
-  const hasVar = p => Array.isArray(p.variants) && p.variants.length > 0;
-  const lowN = products.filter(p => hasVar(p) ? p.variants.some(v => v.stock != null && v.stock > 0 && v.stock <= 3) : (p.stock != null && p.stock > 0 && p.stock <= 3)).length;
-  const outN = products.filter(p => hasVar(p) ? p.variants.every(v => v.stock != null && v.stock <= 0) : (p.stock != null && p.stock <= 0)).length;
-  document.getElementById('countLabel').textContent = `${products.length} товар(ов)` + (lowN ? ` · заканчивается: ${lowN}` : '') + (outN ? ` · нет в наличии: ${outN}` : '');
+  updateProdCount();
   if (onlyId != null){                       // обновляем только одну карточку (остаток +/−), без перерисовки всего списка
     const p = products.find(x => x.id === onlyId);
     const old = list.querySelector(`[data-card="${onlyId}"]`);
@@ -1116,13 +1176,144 @@ function renderList(onlyId){
       return;
     }
   }
-  if (products.length===0){
-    list.innerHTML = '<div class="empty">Пока нет ни одного товара — нажмите «+», чтобы добавить.</div>';
+  renderProductsView();
+  list.classList.add('rendered');
+}
+
+// --- Товары по категориям каталога: плитки категорий → товары внутри ------------------
+let prodCat = null;        // null — список категорий; имя категории; '__all' — все; '__none' — не из меню
+let prodBrand = '';        // '' — все бренды; '__nobrand' — без бренда; иначе имя бренда
+let prodQuery = '';        // поиск по названию
+
+const hasVar = p => Array.isArray(p.variants) && p.variants.length > 0;
+const isLow = p => hasVar(p) ? p.variants.some(v => v.stock != null && v.stock > 0 && v.stock <= 3) : (p.stock != null && p.stock > 0 && p.stock <= 3);
+const isOut = p => hasVar(p) ? p.variants.every(v => v.stock != null && v.stock <= 0) : (p.stock != null && p.stock <= 0);
+const pcPlural = n => `${n} товар(ов)`;
+const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+function menuCatNames(){
+  const set = new Set();
+  (catalogData || []).forEach(sec => (sec.categories || []).forEach(c => set.add(c.name)));
+  return set;
+}
+function prodMatchesCat(p, cat){
+  if (cat === '__all') return true;
+  if (cat === '__none') return !menuCatNames().has(p.category);
+  return p.category === cat;
+}
+function prodMatchesBrand(p, brand){
+  if (!brand) return true;
+  if (brand === '__nobrand') return !p.subcategory || p.subcategory === 'Другие';
+  return sameName(p.subcategory, brand);
+}
+function prodTitle(){
+  return prodCat === '__all' ? 'Все товары' : prodCat === '__none' ? 'Не в меню' : (prodCat || '');
+}
+function prodScope(){
+  return prodCat === null ? products : products.filter(p => prodMatchesCat(p, prodCat));
+}
+function updateProdCount(){
+  const sc = prodScope();
+  const low = sc.filter(isLow).length, out = sc.filter(isOut).length;
+  document.getElementById('countLabel').textContent = pcPlural(sc.length)
+    + (prodCat === null ? '' : ` · ${prodTitle()}`)
+    + (low ? ` · заканчивается: ${low}` : '') + (out ? ` · нет в наличии: ${out}` : '');
+}
+
+function pcTileHTML(name, list, opts = {}){
+  const low = list.filter(isLow).length, out = list.filter(isOut).length;
+  const key = escR(opts.key != null ? opts.key : name);
+  return `
+    <div class="pc-tile${opts.all ? ' all' : ''}${opts.off ? ' off' : ''}" role="button" tabindex="0" data-pc-open="${key}">
+      <div class="pc-name">${escR(name)}</div>
+      <div class="pc-meta">
+        <span class="pc-count">${pcPlural(list.length)}</span>
+        ${low ? `<span class="pc-warn">⚠ ${low} заканч.</span>` : ''}
+        ${out ? `<span class="pc-out">✕ ${out} нет</span>` : ''}
+        ${opts.off ? '<span>скрыта в меню</span>' : ''}
+      </div>
+      ${opts.add ? `<button type="button" class="pc-plus" data-pc-add="${key}" aria-label="Добавить товар в «${escR(name)}»">＋</button>` : ''}
+    </div>`;
+}
+
+function renderProductsView(){
+  const list = document.getElementById('list');
+  const inCat = prodCat !== null;
+  const realCat = inCat && prodCat[0] !== '_';
+  list.innerHTML = `
+    ${inCat ? `<div class="pc-bar"><button type="button" class="btn-outline pc-back" id="pcBack">← Категории</button><div class="pc-title">${escR(prodTitle())}</div></div>` : ''}
+    <input type="search" id="pcSearch" class="pc-search" placeholder="🔍 Найти товар по названию…" value="${escR(prodQuery)}" autocomplete="off" enterkeyhint="search">
+    ${realCat ? `<button type="button" class="btn pc-add" id="pcAdd">＋ Добавить в «${escR(prodCat)}»</button>` : ''}
+    <div id="pcBody"></div>`;
+  document.getElementById('pcSearch').oninput = e => { prodQuery = e.target.value; renderProdBody(); };
+  const back = document.getElementById('pcBack');
+  if (back) back.onclick = () => { prodCat = null; prodBrand = ''; prodQuery = ''; renderList(); window.scrollTo(0, 0); };
+  const add = document.getElementById('pcAdd');
+  if (add) add.onclick = () => openModal(null);
+  renderProdBody();
+}
+
+function renderProdBody(){
+  const body = document.getElementById('pcBody');
+  if (!body) return;
+  const q = prodQuery.trim().toLowerCase();
+  const inCat = prodCat !== null;
+
+  // поиск: плоский список по всем товарам (или по открытой категории)
+  if (q){
+    const found = prodScope().filter(p => (p.name || '').toLowerCase().includes(q) && (!inCat || prodMatchesBrand(p, prodBrand)));
+    body.innerHTML = found.length
+      ? `<div class="pc-sec" style="margin-top:4px;">Найдено: ${found.length}</div>` + found.map(adminCardHTML).join('')
+      : '<div class="empty">Ничего не найдено.</div>';
+    bindCardEvents(body);
     return;
   }
-  list.innerHTML = products.map(adminCardHTML).join('');
-  list.classList.add('rendered');
-  bindCardEvents(list);
+
+  // корень: плитки категорий, сгруппированные по разделам меню
+  if (!inCat){
+    const sections = (catalogData || []).filter(sec => (sec.categories || []).length);
+    const names = menuCatNames();
+    const outside = products.filter(p => !names.has(p.category));
+    let html = pcTileHTML('Все товары', products, { all: true, key: '__all' });
+    sections.forEach(sec => {
+      html += `<div class="pc-sec">${escR(sec.name)}</div><div class="pc-grid">` +
+        sec.categories.map(c => pcTileHTML(c.name, products.filter(p => p.category === c.name), { add: true, off: sec.active === false })).join('') +
+        '</div>';
+    });
+    if (outside.length) html += `<div class="pc-sec">Прочее</div><div class="pc-grid">${pcTileHTML('Не в меню', outside, { key: '__none' })}</div>`;
+    if (!sections.length && !products.length) html = '<div class="empty">Пока нет ни одного товара — создайте категории во вкладке «Категории» и добавьте первый товар.</div>';
+    body.innerHTML = html;
+    body.querySelectorAll('[data-pc-open]').forEach(t => {
+      const open = () => { prodCat = t.dataset.pcOpen; prodBrand = ''; renderList(); window.scrollTo(0, 0); };
+      t.onclick = open;
+      t.onkeydown = e => { if (e.target === t && (e.key === 'Enter' || e.key === ' ')){ e.preventDefault(); open(); } };
+    });
+    body.querySelectorAll('[data-pc-add]').forEach(b => b.onclick = e => {
+      e.stopPropagation();
+      openModal(null, { cat: b.dataset.pcAdd, brand: '' });
+    });
+    return;
+  }
+
+  // внутри категории: бренды-фильтры и карточки товаров
+  const inScope = prodScope();
+  let html = '';
+  if (prodCat[0] !== '_'){
+    const brands = brandsFor(prodCat);
+    const noBrand = inScope.filter(p => prodMatchesBrand(p, '__nobrand')).length;
+    if (brands.length){
+      const chip = (val, label, n) => `<button type="button" class="pc-chip${prodBrand === val ? ' active' : ''}" data-pc-brand="${escR(val)}">${escR(label)}<b>${n}</b></button>`;
+      html += '<div class="pc-chips">' + chip('', 'Все', inScope.length) +
+        brands.map(b => chip(b, b, inScope.filter(p => sameName(p.subcategory, b)).length)).join('') +
+        (noBrand ? chip('__nobrand', 'Без бренда', noBrand) : '') + '</div>';
+    }
+  }
+  const shown = inScope.filter(p => prodMatchesBrand(p, prodBrand));
+  html += shown.length ? shown.map(adminCardHTML).join('')
+    : `<div class="empty">${inScope.length ? 'В этом бренде пока нет товаров.' : 'В этой категории пока пусто.'}${prodCat[0] !== '_' ? '<br>Нажмите «＋ Добавить» выше.' : ''}</div>`;
+  body.innerHTML = html;
+  body.querySelectorAll('[data-pc-brand]').forEach(b => b.onclick = () => { prodBrand = b.dataset.pcBrand; renderProdBody(); updateProdCount(); });
+  bindCardEvents(body);
 }
 
 function bindCardEvents(root){
@@ -1338,6 +1529,7 @@ function renderOrders(){
              <button class="btn-outline" data-msg-send="${o.id}">➤</button>
            </div>`
         : `<div class="no-chat">Клиент открыл магазин вне Telegram — написать через бота нельзя, свяжитесь по телефону.</div>`}
+      ${blBtnHTML(o.customer_chat_id, `Липовый чек / неадекват — заказ CD-${o.id}`)}
       ${o.customer_chat_id ? `<button class="btn-outline order-loy-btn" data-loy-for="${o.customer_chat_id}">⭐ Баллы клиента${o.points_spent ? ` · списано в заказе ${o.points_spent} б.` : ''}</button>` : ''}
     </div>
   `).join('');
@@ -1351,6 +1543,7 @@ function renderOrders(){
   list.querySelectorAll('[data-loy-for]').forEach(btn=>{
     btn.onclick = () => openLoyaltyFor(Number(btn.dataset.loyFor));
   });
+  bindBlButtons(list);
   list.querySelectorAll('[data-msg-send]').forEach(btn=>{
     btn.onclick = () => sendOrderMessage(Number(btn.dataset.msgSend));
   });
@@ -1438,8 +1631,10 @@ function renderQuestions(){
              <button class="btn-outline" data-qmsg-send="${q.id}">➤</button>
            </div>`
         : `<div class="no-chat">Клиент открыл магазин вне Telegram — ответить через бота нельзя.</div>`}
+      ${blBtnHTML(q.customer_chat_id, 'Спам в вопросах')}
     </div>
   `).join('');
+  bindBlButtons(list);
 
   list.querySelectorAll('[data-qmsg-send]').forEach(btn=>{
     btn.onclick = () => sendQuestionMessage(Number(btn.dataset.qmsgSend));
@@ -1545,6 +1740,113 @@ function renderDistricts(){
         showToast('Район удалён');
       } catch(e){ showToast(e.message); }
     };
+  });
+}
+
+// --- 🛡 Чёрный список (Анти-скам) ---------------------------------------------------
+let blacklist = null;
+let blockedSet = new Set();
+
+async function loadBlacklist(){
+  blacklist = await api('/api/admin/blacklist');
+  blockedSet = new Set(blacklist.map(b => Number(b.telegram_id)));
+  return blacklist;
+}
+
+// Кнопка под карточкой клиента: «В чёрный список» или (если уже там) «Разблокировать».
+function blBtnHTML(tgId, reason){
+  if (!tgId) return '';
+  const id = Number(tgId);
+  return blockedSet.has(id)
+    ? `<button class="btn-outline order-loy-btn" data-bl-del="${id}">✅ Клиент в чёрном списке — разблокировать</button>`
+    : `<button class="btn-danger order-loy-btn" data-bl-add="${id}" data-bl-reason="${escR(reason || '')}">🚫 В чёрный список</button>`;
+}
+
+function bindBlButtons(root){
+  root.querySelectorAll('[data-bl-add]').forEach(btn => {
+    btn.onclick = () => blockClient(Number(btn.dataset.blAdd), btn.dataset.blReason || '');
+  });
+  root.querySelectorAll('[data-bl-del]').forEach(btn => {
+    btn.onclick = () => unblockClient(Number(btn.dataset.blDel));
+  });
+}
+
+function rerenderAfterBlacklist(){
+  if (currentTab === 'orders') renderOrders();
+  else if (currentTab === 'questions') renderQuestions();
+  else if (currentTab === 'reviews') renderReviews();
+  else if (currentTab === 'blacklist') renderBlacklist();
+}
+
+async function blockClient(tgId, reason){
+  if (!confirm('Заблокировать клиента? Мини-приложение и бот для него перестанут открываться.')) return;
+  try {
+    await api('/api/admin/blacklist', { method:'POST', headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({ telegram_id: tgId, reason }) });
+    await loadBlacklist();
+    rerenderAfterBlacklist();
+    showToast('🚫 Клиент заблокирован');
+  } catch(e){ showToast(e.message); }
+}
+
+async function unblockClient(tgId){
+  if (!confirm('Разблокировать клиента? Магазин снова будет ему доступен.')) return;
+  try {
+    await api(`/api/admin/blacklist/${tgId}`, { method:'DELETE' });
+    await loadBlacklist();
+    rerenderAfterBlacklist();
+    showToast('✅ Клиент разблокирован');
+  } catch(e){ showToast(e.message); }
+}
+
+function renderBlacklist(){
+  const list = document.getElementById('list');
+  const countLabel = document.getElementById('countLabel');
+  if (!blacklist){ countLabel.textContent = ''; list.innerHTML = '<div class="empty">Не удалось загрузить данные.</div>'; return; }
+  countLabel.textContent = `${blacklist.length} в чёрном списке`;
+  list.innerHTML = `
+    <div class="loy-card">
+      <div class="card-title" style="margin-bottom:10px;">🛡 Заблокировать клиента</div>
+      <div class="msg-row" style="margin-top:0;">
+        <input type="text" id="blNewId" placeholder="Telegram ID или @username" maxlength="64" autocomplete="off">
+      </div>
+      <div class="msg-row" style="margin-top:8px;">
+        <input type="text" id="blNewReason" placeholder="Причина (например, липовый чек)" maxlength="200">
+        <button class="btn" id="blAddBtn">🚫 Заблокировать</button>
+      </div>
+    </div>
+    <div class="card-sub" style="margin:0 0 12px;">Заблокированному клиенту мини-приложение не откроется, а бот перестанет ему отвечать. Быстро заблокировать можно и из карточки заказа, вопроса или отзыва, а также кнопкой «🚫 В чёрный список» под заказом в Telegram. Администраторов магазина заблокировать нельзя. Ник (@username) находится, если клиент уже писал боту или делал заказ, иначе введите числовой ID.</div>
+    ${blacklist.length ? blacklist.map(b => `
+      <div class="loy-card">
+        <div class="order-head">
+          <div>
+            <div class="order-id">${escR(b.name || 'Без имени')}</div>
+            <div class="order-date">${b.blocked_at ? new Date(b.blocked_at).toLocaleString('ru-RU') : ''}${b.blocked_by === 'telegram' ? ' · из Telegram' : ''}</div>
+          </div>
+          <span class="status-badge status-cancelled">🚫 Заблокирован</span>
+        </div>
+        <div class="order-contact">
+          🆔 ${escR(b.telegram_id)}${b.username ? ` · <a href="https://t.me/${escR(b.username)}" target="_blank" rel="noopener">@${escR(b.username)}</a>` : ''}${b.orders_count ? ` · заказов: ${b.orders_count}` : ''}
+        </div>
+        ${b.reason ? `<div class="order-comment">Причина: «${escR(b.reason)}»</div>` : ''}
+        <div class="loy-actions" style="margin-top:10px;">
+          <button class="btn-outline" data-bl-del="${Number(b.telegram_id)}">✅ Разблокировать</button>
+        </div>
+      </div>`).join('') : '<div class="empty">Чёрный список пуст.</div>'}`;
+
+  document.getElementById('blAddBtn').onclick = async () => {
+    const raw = document.getElementById('blNewId').value.trim();
+    if (!raw){ showToast('Укажите Telegram ID или @username'); return; }
+    try {
+      await api('/api/admin/blacklist', { method:'POST', headers:{ 'Content-Type':'application/json' },
+        body: JSON.stringify({ telegram_id: raw, reason: document.getElementById('blNewReason').value }) });
+      await loadBlacklist();
+      renderBlacklist();
+      showToast('🚫 Клиент заблокирован');
+    } catch(e){ showToast(e.message); }
+  };
+  list.querySelectorAll('[data-bl-del]').forEach(btn => {
+    btn.onclick = () => unblockClient(Number(btn.dataset.blDel));
   });
 }
 
@@ -2024,8 +2326,10 @@ function renderReviews(){
       <div class="card-actions" style="margin-top:12px;">
         <button class="btn-danger" data-review-del="${r.id}">Удалить</button>
       </div>
+      ${blBtnHTML(r.telegram_id, 'Спам в отзывах')}
     </div>`;
   }).join('');
+  bindBlButtons(list);
 
   list.querySelectorAll('[data-review-del]').forEach(btn => {
     btn.onclick = () => deleteReview(Number(btn.dataset.reviewDel));
@@ -2549,16 +2853,22 @@ function updateProfitHint(){
 }
 ['fPrice','fCostPrice'].forEach(id => document.getElementById(id).addEventListener('input', updateProfitHint));
 
-function openModal(id){
+function openModal(id, preset){
   editingId = id || null;
   uploadedImages = [];
   document.getElementById('formError').textContent = '';
   const p = id ? products.find(x=>x.id===id) : null;
 
   document.getElementById('modalTitle').textContent = p ? 'Изменить товар' : 'Новый товар';
-  document.getElementById('modalSub').textContent = p ? p.name : 'заполните карточку товара';
+  // новый товар: категория (и бренд) берутся из открытой категории в списке или из «＋» на плитке
+  let defCat = '', defBrand = '';
+  if (!p){
+    if (preset && preset.cat) { defCat = preset.cat; defBrand = preset.brand || ''; }
+    else if (prodCat && prodCat[0] !== '_') { defCat = prodCat; defBrand = (prodBrand && prodBrand[0] !== '_') ? prodBrand : ''; }
+  }
+  document.getElementById('modalSub').textContent = p ? p.name : (defCat ? `категория: ${defCat}${defBrand ? ' › ' + defBrand : ''}` : 'заполните карточку товара');
   document.getElementById('fName').value = p?.name || '';
-  fillCategorySelect(p?.category || '', p?.subcategory || '');
+  fillCategorySelect(p?.category || defCat, p?.subcategory || defBrand);
   loadCatalog().then(() => {                 // подтянуть свежие категории, сохранив выбор
     if (!document.getElementById('overlay').classList.contains('open')) return;
     fillCategorySelect(document.getElementById('fCategory').value, document.getElementById('fSub').value);
@@ -2756,6 +3066,10 @@ document.getElementById('saveBtn').onclick = async () => {
         method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(payload)
       });
       products.push(created);
+      if (prodCat !== null && prodCat !== '__all' && !prodMatchesCat(created, prodCat)){
+        prodCat = menuCatNames().has(created.category) ? created.category : '__none';   // открываем категорию, куда ушёл товар
+        prodBrand = '';
+      }
       showToast('Товар добавлен');
     }
     renderList();
@@ -2848,6 +3162,282 @@ renderAnnouncements = function() {
   originalRenderAnnouncements();
   setTimeout(observeReveals, 100);
 };
+
+
+// --- Рассылки --------------------------------------------------------
+const BC_STATES = {
+  running:     ['Идёт отправка', 'status-new'],
+  done:        ['Завершена', 'status-done'],
+  cancelled:   ['Остановлена', 'status-cancelled'],
+  interrupted: ['Прервана', 'status-cancelled']
+};
+let bcImage = '';
+let bcMode = 'catalog';
+let bcStats = null;
+let bcHistory = [];
+let bcTimer = null;
+let bcBusy = false;
+
+async function openBroadcastsTab(){
+  document.getElementById('countLabel').textContent = '';
+  document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
+  try {
+    [bcStats, bcHistory] = await Promise.all([api('/api/admin/broadcasts/stats'), api('/api/admin/broadcasts')]);
+  } catch(e){
+    showToast(e.message);
+    if (currentTab === 'broadcasts') document.getElementById('list').innerHTML = '<div class="empty">Не удалось загрузить данные.</div>';
+    return;
+  }
+  if (currentTab !== 'broadcasts') return;
+  renderBroadcastsPage();
+  scheduleBroadcastPoll();
+}
+
+function renderBroadcastsPage(){
+  const list = document.getElementById('list');
+  const total = bcStats ? bcStats.total : 0, active = bcStats ? bcStats.active : 0, blocked = bcStats ? bcStats.blocked : 0;
+  list.innerHTML = `
+  <div class="bc-form">
+    <div class="bc-audience"><b>${active}</b><span class="muted">${ruPlural(active, 'получатель', 'получателя', 'получателей')} — все, кто запускал бота${blocked ? ` · заблокировали бота: ${blocked}` : ''}</span></div>
+    ${total ? '' : '<div class="muted" style="margin-top:6px;">Пока никого нет: люди попадают в список, когда пишут боту или нажимают /start.</div>'}
+
+    <label>Фото <span class="muted" style="text-transform:none;letter-spacing:0;">— необязательно</span></label>
+    <div class="ann-img-box" id="bcImgBox"></div>
+    <input type="file" id="bcImgInput" accept="image/*" style="display:none;">
+
+    <label>Текст поста</label>
+    <div class="bc-tools">
+      <button type="button" class="badge-opt" data-bc-wrap="b" title="Жирный"><b>Ж</b></button>
+      <button type="button" class="badge-opt" data-bc-wrap="i" title="Курсив"><i>К</i></button>
+    </div>
+    <textarea id="bcText" maxlength="4000" style="min-height:140px;" placeholder="🔥 Новый завоз! Уже в каталоге — успей забрать"></textarea>
+    <div class="muted bc-count" id="bcCount">0 / 4000</div>
+
+    <label>Кнопка под постом</label>
+    <div class="badge-picker" id="bcModePicker">
+      <button type="button" class="badge-opt" data-mode="catalog">🛒 В каталог</button>
+      <button type="button" class="badge-opt" data-mode="link">Своя ссылка</button>
+      <button type="button" class="badge-opt" data-mode="none">Без кнопки</button>
+    </div>
+    <div id="bcBtnFields">
+      <label>Текст на кнопке</label>
+      <input type="text" id="bcBtnText" maxlength="64" placeholder="🛒 Открыть каталог">
+      <div id="bcUrlBox">
+        <label>Ссылка</label>
+        <input type="text" id="bcBtnUrl" inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://… или @username">
+      </div>
+    </div>
+
+    <div class="error" id="bcError"></div>
+    <div class="bc-actions">
+      <button class="btn-outline" id="bcTestBtn">Отправить себе (тест)</button>
+      <button class="btn" id="bcSendBtn">Отправить всем</button>
+    </div>
+    <div class="muted" style="margin-top:10px;line-height:1.5;">Сначала отправьте тест себе — так видно, как пост выглядит в Telegram. В тексте работают «Ж» и «К», ссылки вида &lt;a href="https://…"&gt;текст&lt;/a&gt;.</div>
+  </div>
+  <div class="muted" style="margin:0 0 10px;">История рассылок</div>
+  <div id="bcHistory"></div>`;
+
+  renderBcImage();
+  syncBcMode();
+  renderBcHistory();
+
+  const ta = document.getElementById('bcText');
+  ta.oninput = () => { document.getElementById('bcCount').textContent = `${ta.value.length} / 4000`; };
+  list.querySelectorAll('[data-bc-wrap]').forEach(b => b.onclick = () => {
+    const tag = b.dataset.bcWrap, a = ta.selectionStart, z = ta.selectionEnd;
+    ta.value = ta.value.slice(0, a) + `<${tag}>` + ta.value.slice(a, z) + `</${tag}>` + ta.value.slice(z);
+    ta.focus(); ta.selectionStart = a + tag.length + 2; ta.selectionEnd = z + tag.length + 2;
+    ta.oninput();
+  });
+  list.querySelectorAll('#bcModePicker .badge-opt').forEach(b => b.onclick = () => { bcMode = b.dataset.mode; syncBcMode(); });
+  document.getElementById('bcImgInput').onchange = uploadBcImage;
+  document.getElementById('bcTestBtn').onclick = () => submitBroadcast(true);
+  document.getElementById('bcSendBtn').onclick = () => submitBroadcast(false);
+}
+
+function syncBcMode(){
+  document.querySelectorAll('#bcModePicker .badge-opt').forEach(b => b.classList.toggle('active', b.dataset.mode === bcMode));
+  document.getElementById('bcBtnFields').style.display = bcMode === 'none' ? 'none' : '';
+  document.getElementById('bcUrlBox').style.display = bcMode === 'link' ? '' : 'none';
+  document.getElementById('bcBtnText').placeholder = bcMode === 'link' ? 'Подробнее' : '🛒 Открыть каталог';
+}
+
+function renderBcImage(uploading){
+  const box = document.getElementById('bcImgBox');
+  if (!box) return;
+  if (uploading){ box.innerHTML = '<div class="ann-drop uploading">Загрузка…</div>'; return; }
+  if (bcImage){
+    box.innerHTML = `<img class="ann-thumb" src="${escR(bcImage)}" alt="">
+      <div class="ann-img-actions">
+        <button type="button" class="btn-outline" id="bcImgChange">Заменить</button>
+        <button type="button" class="btn-danger" id="bcImgRemove">Убрать</button>
+      </div>`;
+    document.getElementById('bcImgChange').onclick = () => document.getElementById('bcImgInput').click();
+    document.getElementById('bcImgRemove').onclick = () => { bcImage = ''; renderBcImage(); };
+  } else {
+    box.innerHTML = '<div class="ann-drop" id="bcImgAdd"><span>+</span>Загрузить фото</div>';
+    document.getElementById('bcImgAdd').onclick = () => document.getElementById('bcImgInput').click();
+  }
+}
+
+async function uploadBcImage(e){
+  const file = (e.target.files || [])[0];
+  e.target.value = '';
+  if (!file) return;
+  renderBcImage(true);
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/admin/upload', { method:'POST', headers:{ 'X-Admin-Password': pwd }, body: fd });
+    if (!res.ok){ const err = await res.json().catch(() => ({})); throw new Error(err.error || 'Не удалось загрузить фото'); }
+    bcImage = (await res.json()).url;
+  } catch(err){ showToast(err.message); }
+  renderBcImage();
+}
+
+function bcPayload(){
+  return {
+    text: document.getElementById('bcText').value,
+    image: bcImage,
+    button_mode: bcMode,
+    button_text: document.getElementById('bcBtnText').value.trim(),
+    button_url: document.getElementById('bcBtnUrl').value.trim()
+  };
+}
+
+async function submitBroadcast(isTest){
+  if (bcBusy) return;
+  const errEl = document.getElementById('bcError');
+  const p = bcPayload();
+  if (!p.text.trim() && !p.image){ errEl.textContent = 'Добавьте текст или фото'; return; }
+  if (p.button_mode === 'link' && !p.button_url){ errEl.textContent = 'Укажите ссылку для кнопки'; return; }
+  errEl.textContent = '';
+  if (!isTest){
+    const n = bcStats ? bcStats.active : 0;
+    if (!confirm(`Отправить рассылку ${n} ${ruPlural(n, 'получателю', 'получателям', 'получателям')}? Остановить можно в любой момент, но уже отправленное не вернуть.`)) return;
+  }
+  bcBusy = true;
+  const testBtn = document.getElementById('bcTestBtn'), sendBtn = document.getElementById('bcSendBtn');
+  testBtn.disabled = sendBtn.disabled = true;
+  try {
+    if (isTest){
+      await api('/api/admin/broadcasts/test', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(p) });
+      showToast('Тест отправлен администраторам в Telegram');
+    } else {
+      const created = await api('/api/admin/broadcasts', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(p) });
+      bcHistory = [created].concat(bcHistory);
+      showToast('Рассылка запущена');
+      renderBcHistory();
+      scheduleBroadcastPoll();
+    }
+  } catch(e){
+    errEl.textContent = e.message;
+  }
+  bcBusy = false;
+  testBtn.disabled = sendBtn.disabled = false;
+}
+
+function renderBcHistory(){
+  const box = document.getElementById('bcHistory');
+  if (!box) return;
+  if (!bcHistory.length){ box.innerHTML = '<div class="empty" style="padding:24px 0;">Рассылок пока не было.</div>'; return; }
+  box.innerHTML = bcHistory.map(b => {
+    const [label, cls] = BC_STATES[b.status] || BC_STATES.interrupted;
+    const done = b.sent + b.failed + b.blocked;
+    const pct = b.total ? Math.min(100, Math.round(done / b.total * 100)) : 0;
+    const when = b.created_at ? new Date(b.created_at).toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : '';
+    const text = (b.text || '').length > 160 ? b.text.slice(0, 160) + '…' : (b.text || '');
+    return `
+    <div class="order-card">
+      <div class="order-head">
+        <div class="ann-card-body">
+          ${b.image ? `<img class="ann-card-thumb" src="${escR(b.image)}" alt="">` : ''}
+          <div class="ann-card-main"><div class="order-id">Рассылка №${b.id}</div><div class="order-date">${escR(when)}</div></div>
+        </div>
+        <span class="status-badge ${cls}">${label}</span>
+      </div>
+      ${text ? `<div class="bc-msg">${escR(text.replace(/<[^>]+>/g, ''))}</div>` : ''}
+      <div class="bc-bar"><i style="width:${pct}%"></i></div>
+      <div class="bc-stats">Доставлено: <b>${b.sent}</b> из ${b.total}${b.blocked ? ` · заблокировали бота: <b>${b.blocked}</b>` : ''}${b.failed ? ` · ошибок: <b>${b.failed}</b>` : ''}</div>
+      ${b.status === 'running' ? `<div class="card-actions"><button class="btn-danger" data-bc-cancel="${b.id}">Остановить</button></div>` : ''}
+    </div>`;
+  }).join('');
+  box.querySelectorAll('[data-bc-cancel]').forEach(btn => btn.onclick = async () => {
+    if (!confirm('Остановить рассылку? Уже отправленные сообщения останутся у получателей.')) return;
+    try { await api(`/api/admin/broadcasts/${btn.dataset.bcCancel}/cancel`, { method:'POST' }); showToast('Останавливаю…'); }
+    catch(e){ showToast(e.message); }
+  });
+}
+
+function scheduleBroadcastPoll(){
+  if (bcTimer) return;
+  bcTimer = setInterval(async () => {
+    if (currentTab !== 'broadcasts' || !bcHistory.some(b => b.status === 'running')){
+      clearInterval(bcTimer); bcTimer = null; return;
+    }
+    try {
+      bcHistory = await api('/api/admin/broadcasts');
+      renderBcHistory();
+      if (!bcHistory.some(b => b.status === 'running')){
+        clearInterval(bcTimer); bcTimer = null;
+        bcStats = await api('/api/admin/broadcasts/stats');
+        const head = document.querySelector('.bc-audience');
+        if (head && currentTab === 'broadcasts'){
+          const sel = document.activeElement && document.activeElement.id;
+          head.querySelector('b').textContent = bcStats.active;
+        }
+      }
+    } catch(e){ /* временный сбой сети — попробуем на следующем тике */ }
+  }, 2500);
+}
+
+
+// --- Настройки магазина (минимальная сумма заказа) ------------------------
+let shopSettings = null;
+
+async function openSettingsTab(){
+  document.getElementById('countLabel').textContent = '';
+  document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
+  try { shopSettings = await api('/api/admin/settings'); }
+  catch(e){
+    showToast(e.message);
+    if (currentTab === 'settings') document.getElementById('list').innerHTML = '<div class="empty">Не удалось загрузить данные.</div>';
+    return;
+  }
+  if (currentTab === 'settings') renderSettings();
+}
+
+function renderSettings(){
+  const st = shopSettings || { min_order_amount: 0, min_order_pickup: false };
+  document.getElementById('list').innerHTML = `
+  <div class="bc-form">
+    <label style="margin-top:4px;">Минимальная сумма заказа, ₽</label>
+    <input type="number" id="setMinOrder" min="0" step="50" inputmode="numeric" placeholder="0" value="${st.min_order_amount || ''}">
+    <div class="muted" style="margin-top:6px;line-height:1.5;">Заказ меньше этой суммы оформить нельзя. Считается от суммы товаров после промокода, до списания баллов и без доставки. Пусто или 0 — ограничения нет.</div>
+    <label class="loy-switch">
+      <span>Действует и на самовывоз<small>Выключено: порог только для доставки, самовывоз можно любой суммы</small></span>
+      <input type="checkbox" id="setMinPickup" ${st.min_order_pickup ? 'checked' : ''}><span class="sw"></span>
+    </label>
+    <div class="error" id="setError"></div>
+    <div class="bc-actions"><button class="btn" id="setSaveBtn">Сохранить</button></div>
+  </div>`;
+  document.getElementById('setSaveBtn').onclick = async () => {
+    const btn = document.getElementById('setSaveBtn'), err = document.getElementById('setError');
+    const raw = document.getElementById('setMinOrder').value.trim();
+    if (raw !== '' && (!Number.isFinite(Number(raw)) || Number(raw) < 0)){ err.textContent = 'Введите сумму числом, например 1500'; return; }
+    err.textContent = '';
+    btn.disabled = true;
+    try {
+      shopSettings = await api('/api/admin/settings', {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ min_order_amount: raw === '' ? 0 : Math.round(Number(raw)), min_order_pickup: document.getElementById('setMinPickup').checked })
+      });
+      showToast(shopSettings.min_order_amount ? `Минимальная сумма: ${shopSettings.min_order_amount} ₽` : 'Ограничение выключено');
+      renderSettings();
+    } catch(e){ err.textContent = e.message; btn.disabled = false; }
+  };
+}
 
 // поля форм: без подсказок/автозаполнения браузера (плашка перекрывала текст при вводе вкусов)
 document.addEventListener('focusin', e => {
