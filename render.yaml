@@ -33,6 +33,18 @@ services:
         value: МТС Деньги
       - key: PAY_MANAGER
         value: "@CLOUDS_IN_0"
+      # Карта пунктов выдачи в оформлении заказа. Нет ключей — кнопка «Пункт выдачи» скрыта.
+      # СДЭК: личный кабинет → Интеграция → ключи API (Account / Secure password).
+      - key: CDEK_CLIENT_ID
+        sync: false
+      - key: CDEK_CLIENT_SECRET
+        sync: false
+      # 5Post: API-ключ из личного кабинета партнёра 5Post.
+      - key: FIVEPOST_API_KEY
+        sync: false
+      # Наценка за доставку в пункт выдачи, ₽ (0 — клиент платит перевозчику по тарифу при получении).
+      - key: PVZ_FEE
+        value: "0"
       - key: PICKUP_POINTS
         value: ВМЗ (самовывоз)
       - key: SHOP_TIMEZONE

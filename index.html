@@ -1320,6 +1320,25 @@
   .age-gate{background:radial-gradient(ellipse 90% 55% at 50% 0%,rgba(168,85,247,.32),transparent 65%),#06030B;}
   .perks{flex-wrap:wrap;justify-content:center;margin:0 0 16px;padding:0;overflow:visible;}
   .perk{border-color:rgba(168,85,247,.35);background:rgba(168,85,247,.1);}
+  /* --- пункт выдачи на карте (СДЭК / 5Post) --- */
+  .pvz-prov{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
+  .pvz-card{border:1.5px solid var(--line);border-radius:16px;background:var(--bg);overflow:hidden;}
+  .pvz-search{display:flex;gap:8px;padding:10px;}
+  .pvz-search .text-input{flex:1;min-width:0;padding:11px 12px;font-size:15px;}
+  .pvz-btn{border:1.5px solid var(--line);background:var(--bg-card);color:var(--text);font-family:var(--font-heading);font-weight:800;font-size:13px;border-radius:12px;padding:0 14px;cursor:pointer;white-space:nowrap;}
+  .pvz-btn:active{transform:scale(.95);}
+  .pvz-btn.geo{background:var(--accent);border-color:var(--accent);color:#fff;font-size:17px;padding:0 13px;}
+  #pvzMap{height:340px;width:100%;background:#e8e6ea;z-index:0;}
+  .pvz-hint{font-size:12.5px;color:var(--muted);margin:8px 2px 0;line-height:1.5;}
+  .pvz-chosen{margin-top:10px;border:1.5px solid var(--accent);background:var(--accent-dim);border-radius:14px;padding:11px 13px;font-size:13px;line-height:1.5;}
+  .pvz-chosen b{display:block;font-size:13.5px;}
+  .pvz-chosen span{color:var(--muted);}
+  #pvzMap .leaflet-popup-content-wrapper{border-radius:16px;box-shadow:0 8px 24px rgba(0,0,0,.28);}
+  #pvzMap .leaflet-popup-content{margin:14px 16px;font-family:var(--font-body);color:#15151a;min-width:200px;}
+  .pvz-pop-t{font-weight:800;font-size:14px;line-height:1.3;}
+  .pvz-pop-a{font-size:13px;color:#555;margin-top:3px;line-height:1.4;}
+  .pvz-pop-h{font-size:12px;color:#777;margin-top:4px;line-height:1.4;}
+  .pvz-pop-b{display:block;width:100%;margin-top:11px;border:0;border-radius:12px;background:#901FEB;color:#fff;font-weight:800;font-size:14px;padding:12px;cursor:pointer;}
 </style>
 </head>
 <body>
@@ -1753,6 +1772,7 @@
     <div class="seg" id="coMode">
       <button type="button" class="seg-btn active" data-mode="pickup">📍 Самовывоз<small>бесплатно</small></button>
       <button type="button" class="seg-btn" data-mode="delivery">🚚 Доставка<small id="coFeeLabel">+59 ₽</small></button>
+      <button type="button" class="seg-btn" data-mode="pvz" id="coModePvz" style="grid-column:1/-1;display:none;">📦 Пункт выдачи<small id="coPvzSub">выберите на карте</small></button>
     </div>
 
     <div class="co-box" id="coPickupBox">
@@ -1770,7 +1790,24 @@
       <div id="coMinHint" style="display:none;margin-top:8px;font-size:12.5px;font-weight:600;color:#FF6B7A;"></div>
     </div>
 
-    <div class="label" style="margin-top:15px;">Когда удобно</div>
+    <div class="co-box" id="coPvzBox" style="display:none;">
+      <div class="label" style="margin-top:14px;">Служба доставки</div>
+      <div class="pvz-prov" id="coPvzProviders"></div>
+      <div class="label">Выберите пункт выдачи</div>
+      <div class="pvz-card">
+        <div class="pvz-search">
+          <input type="text" id="pvzQuery" class="text-input" placeholder="Город или адрес" autocomplete="off">
+          <button type="button" class="pvz-btn" id="pvzFind">Найти</button>
+          <button type="button" class="pvz-btn geo" id="pvzLocate" aria-label="Моё местоположение">📍</button>
+        </div>
+        <div id="pvzMap"></div>
+      </div>
+      <div class="pvz-hint" id="pvzHint">Двигайте карту и нажмите на точку, чтобы выбрать пункт</div>
+      <div class="pvz-chosen" id="pvzChosen" style="display:none;"></div>
+      <div id="pvzMinHint" style="display:none;margin-top:8px;font-size:12.5px;font-weight:600;color:#FF6B7A;"></div>
+    </div>
+
+    <div class="label" id="coWhenLabel" style="margin-top:15px;">Когда удобно</div>
     <div class="seg" id="coWhen">
       <button type="button" class="seg-btn active" data-when="asap">⚡ Как можно скорее</button>
       <button type="button" class="seg-btn" data-when="time">🕒 Выбрать время</button>
@@ -3317,7 +3354,9 @@ document.getElementById('qSubmitBtn').onclick = submitQuestion;
 
 
 // --- Оформление: самовывоз / доставка / время ---
-var coState = { mode:'pickup', point:null, when:'asap', district:null, payment:null };
+var coState = { mode:'pickup', point:null, when:'asap', district:null, payment:null, provider:null, pvz:null };
+var PVZ_FEE = 0;               // наценка за доставку в пункт выдачи (0 — по тарифу перевозчика)
+var PVZ_PROVIDERS = [];        // подключённые службы: [{id:'cdek', name:'СДЭК'}, {id:'5post', name:'5Post'}]
 // способы оплаты: transfer — перевод по реквизитам (с ручным подтверждением), cash — наличные при встрече.
 // prepay/courier — старые настройки района, соответствуют transfer/cash
 var PAYMENT_LABELS = { transfer:'Перевод по реквизитам', cash:'Наличными при встрече', prepay:'Перевод по реквизитам', courier:'Наличными при встрече' };
@@ -3328,6 +3367,7 @@ var RECEIPT_TOKENS = {};                                       // order_id → �
 // какие способы оплаты доступны: для доставки в район — только разрешённые районом
 function allowedPayMethods(){
   const all = ['transfer', 'cash'];
+  if (coState.mode === 'pvz' && coState.provider !== 'own') return ['transfer'];   // СДЭК/5Post — только предоплата переводом
   if (coState.mode === 'delivery' && DISTRICTS.length){
     const d = districtById(coState.district);
     if (!d || !Array.isArray(d.payments)) return all;
@@ -3345,7 +3385,7 @@ function checkoutTotal(){
   const subtotal = cartSubtotal();
   const discount = appliedPromo ? computePromoDiscount(appliedPromo, subtotal) : 0;
   const goods = subtotal - discount;
-  const fee = coState.mode === 'delivery' ? deliveryFeeFor(goods) : 0;
+  const fee = coState.mode === 'delivery' ? deliveryFeeFor(goods) : (coState.mode === 'pvz' && coState.provider !== 'own' ? PVZ_FEE : 0);
   const loy = loyaltyCalc(goods);
   const total = round2(goods - loy.spendRub + fee);
   const cashback = Number.isFinite(loyaltyBalance) ? cashbackPoints(total) : 0;   // баллы за сумму, оплаченную рублями
@@ -3356,9 +3396,11 @@ function updateCheckoutSummary(){
   const s = checkoutTotal();
   document.getElementById('coSumGoods').textContent = fmt(s.subtotal - s.discount);
   const isDlv = coState.mode === 'delivery';
-  document.getElementById('coSumDlvRow').style.display = isDlv ? 'flex' : 'none';
+  const isPvz = coState.mode === 'pvz' && coState.provider !== 'own';    // доставка перевозчиком (свой пункт — как самовывоз)
+  document.getElementById('coSumDlvRow').style.display = (isDlv || isPvz) ? 'flex' : 'none';
   const needDistrict = DISTRICTS.length > 0 && !districtById(coState.district);
-  document.getElementById('coSumDlv').textContent = needDistrict ? 'выберите район' : (s.fee ? fmt(s.fee) : 'бесплатно');
+  document.getElementById('coSumDlv').textContent = isPvz ? (s.fee ? fmt(s.fee) : 'по тарифу перевозчика')
+    : (needDistrict ? 'выберите район' : (s.fee ? fmt(s.fee) : 'бесплатно'));
   const goodsSum = s.subtotal - s.discount;
   const baseFee = baseDeliveryFee();
   document.getElementById('coFeeLabel').textContent = needDistrict ? 'по району'
@@ -3372,7 +3414,13 @@ function updateCheckoutSummary(){
     } else hint.style.display = 'none';
   }
   const minEl = document.getElementById('coMinHint');
-  const minShort = (isDlv || MIN_ORDER_PICKUP) ? minOrderShortfall() : 0;
+  const minShort = (isDlv || isPvz || MIN_ORDER_PICKUP) ? minOrderShortfall() : 0;
+  const pvzMinEl = document.getElementById('pvzMinHint');
+  if (pvzMinEl){
+    const showMin = coState.mode === 'pvz' && minShort > 0;
+    pvzMinEl.style.display = showMin ? '' : 'none';
+    if (showMin) pvzMinEl.textContent = `Минимальная сумма заказа${isPvz || !MIN_ORDER_PICKUP ? ' на доставку' : ''} — ${fmt(MIN_ORDER)}. Добавьте товаров ещё на ${fmt(minShort)}`;
+  }
   if (minEl){
     minEl.style.display = minShort > 0 ? '' : 'none';
     if (minShort > 0) minEl.textContent = `Минимальная сумма заказа${MIN_ORDER_PICKUP ? '' : ' на доставку'} — ${fmt(MIN_ORDER)}. Добавьте товаров ещё на ${fmt(minShort)}` + (MIN_ORDER_PICKUP ? '' : ' или выберите самовывоз');
@@ -3408,15 +3456,26 @@ function renderCheckoutOpts(){
   document.getElementById('coPayHint').textContent = coState.payment === 'transfer'
     ? 'После оформления покажем реквизиты и сумму. Нужно прикрепить чек — менеджер проверит оплату и подтвердит заказ.'
     : (coState.payment === 'cash' ? 'Оплата наличными при встрече. Менеджер свяжется с вами, чтобы согласовать время и место.' : '');
+  if (coState.mode === 'pvz' && !PVZ_PROVIDERS.length) coState.mode = 'pickup';
+  const modePvzBtn = document.getElementById('coModePvz');
+  if (modePvzBtn) modePvzBtn.style.display = PVZ_PROVIDERS.length ? '' : 'none';
+  const isPvzMode = coState.mode === 'pvz';
+  const isCarrierMode = isPvzMode && coState.provider !== 'own';
+  const pvzSub = document.getElementById('coPvzSub');
+  if (pvzSub && PVZ_PROVIDERS.length) pvzSub.textContent = PVZ_PROVIDERS.map(p => p.name).join(' · ') + ' — на карте';
   document.getElementById('coPickupBox').style.display = coState.mode === 'pickup' ? '' : 'none';
   document.getElementById('coDeliveryBox').style.display = coState.mode === 'delivery' ? '' : 'none';
-  document.getElementById('coTimeBox').style.display = coState.when === 'time' ? '' : 'none';
+  document.getElementById('coPvzBox').style.display = isPvzMode ? '' : 'none';
+  document.getElementById('coWhenLabel').style.display = isCarrierMode ? 'none' : '';
+  document.getElementById('coWhen').style.display = isCarrierMode ? 'none' : '';
+  document.getElementById('coTimeBox').style.display = (coState.when === 'time' && !isCarrierMode) ? '' : 'none';
   document.querySelectorAll('#coMode .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === coState.mode));
   document.querySelectorAll('#coWhen .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.when === coState.when));
   const dateEl = document.getElementById('coDate');
   dateEl.min = todayStr();
   if (!dateEl.value) dateEl.value = todayStr();
   updateCheckoutSummary();
+  if (isPvzMode) pvzShow();
 }
 document.getElementById('coDistrict').onchange = e => {
   coState.district = e.target.value ? Number(e.target.value) : null;
@@ -3433,8 +3492,200 @@ document.querySelectorAll('#coMode .seg-btn').forEach(b => b.onclick = () => { c
 document.querySelectorAll('#coWhen .seg-btn').forEach(b => b.onclick = () => { coState.when = b.dataset.when; renderCheckoutOpts(); });
 renderCheckoutOpts();
 
+// --- пункт выдачи СДЭК / 5Post на карте (Leaflet + OpenStreetMap) ---
+var PVZ_CENTER = [55.7887, 49.1221];     // стартовый центр карты (Казань); дальше карта открывается там, где клиент её подвинул
+var pvzFitted = null;
+var pvzMap = null, pvzLeafletP = null, pvzMarkers = {}, pvzReqSeq = 0, pvzMoveTimer = null, pvzPollTimer = null, pvzLoadedFor = null, pvzOpenId = null;
+
+function loadPvzProviders(){
+  return fetch('/api/pvz/providers', { cache:'no-store' }).then(r => r.ok ? r.json() : []).then(list => {
+    PVZ_PROVIDERS = Array.isArray(list) ? list : [];
+    renderCheckoutOpts();
+  }).catch(() => {});
+}
+loadPvzProviders();
+
+function pvzLoadLeaflet(){
+  if (window.L) return Promise.resolve();
+  if (pvzLeafletP) return pvzLeafletP;
+  pvzLeafletP = new Promise((resolve, reject) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css';
+    document.head.appendChild(css);
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js';
+    sc.onload = () => resolve();
+    sc.onerror = () => { pvzLeafletP = null; reject(new Error('leaflet')); };
+    document.head.appendChild(sc);
+  });
+  return pvzLeafletP;
+}
+
+function pvzSetHint(t){ const h = document.getElementById('pvzHint'); if (h) h.textContent = t; }
+
+function pvzRenderProviders(){
+  const box = document.getElementById('coPvzProviders');
+  if (!box) return;
+  box.innerHTML = PVZ_PROVIDERS.map(p => `<button type="button" class="size-btn ${p.id===coState.provider?'active':''}" data-prov="${p.id}">${escHtml(p.name)}</button>`).join('');
+  box.querySelectorAll('.size-btn').forEach(b => b.onclick = () => {
+    if (coState.provider === b.dataset.prov) return;
+    coState.provider = b.dataset.prov;
+    coState.pvz = null;
+    pvzClearMarkers();
+    pvzLoadedFor = null;
+    renderCheckoutOpts();
+  });
+}
+
+function pvzRenderChosen(){
+  const el = document.getElementById('pvzChosen');
+  if (!el) return;
+  if (!coState.pvz){ el.style.display = 'none'; return; }
+  el.style.display = '';
+  el.innerHTML = `<b>✓ ${escHtml(coState.pvz.name)}</b><span>${escHtml(coState.pvz.address)}</span>`;
+}
+
+function pvzClearMarkers(){
+  Object.keys(pvzMarkers).forEach(k => { pvzMap && pvzMap.removeLayer(pvzMarkers[k]); });
+  pvzMarkers = {};
+  pvzOpenId = null;
+}
+
+function pvzMarkerStyle(selected){
+  return selected
+    ? { radius:13, color:'#fff', weight:4, fillColor:'#901FEB', fillOpacity:.9 }
+    : { radius:11, color:'#fff', weight:4, fillColor:'#901FEB', fillOpacity:.12 };
+}
+
+function pvzPopup(pt){
+  // pt = [id, lat, lng, название, адрес, режим работы, тип]
+  const wrap = document.createElement('div');
+  const t = document.createElement('div'); t.className = 'pvz-pop-t'; t.textContent = pt[3];
+  const a = document.createElement('div'); a.className = 'pvz-pop-a'; a.textContent = pt[4];
+  wrap.appendChild(t); wrap.appendChild(a);
+  if (pt[5]){ const h = document.createElement('div'); h.className = 'pvz-pop-h'; h.textContent = '🕒 ' + pt[5]; wrap.appendChild(h); }
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'pvz-pop-b'; b.textContent = 'Выбрать этот пункт';
+  b.onclick = () => {
+    coState.pvz = { id: pt[0], name: pt[3], address: pt[4] };
+    Object.keys(pvzMarkers).forEach(k => pvzMarkers[k].setStyle(pvzMarkerStyle(k === pt[0])));
+    pvzMap.closePopup();
+    pvzRenderChosen();
+    pvzSetHint('Пункт выбран. Можно выбрать другой, нажав на точку на карте.');
+    if (tg) tg.HapticFeedback?.notificationOccurred('success');
+    updateCheckoutSummary();
+  };
+  wrap.appendChild(b);
+  return wrap;
+}
+
+function pvzDraw(points){
+  const keep = {};
+  points.forEach(pt => {
+    keep[pt[0]] = true;
+    if (pvzMarkers[pt[0]]) return;
+    const sel = coState.pvz && coState.pvz.id === pt[0];
+    const m = L.circleMarker([pt[1], pt[2]], pvzMarkerStyle(sel));
+    m.bindPopup(() => pvzPopup(pt), { closeButton:true, autoPanPadding:[20, 20] });
+    m.on('popupopen', () => { pvzOpenId = pt[0]; });
+    m.on('popupclose', () => { if (pvzOpenId === pt[0]) pvzOpenId = null; });
+    m.addTo(pvzMap);
+    pvzMarkers[pt[0]] = m;
+  });
+  Object.keys(pvzMarkers).forEach(k => {          // убираем точки вне экрана (кроме открытой)
+    if (!keep[k] && k !== pvzOpenId){ pvzMap.removeLayer(pvzMarkers[k]); delete pvzMarkers[k]; }
+  });
+}
+
+function pvzLoad(attempt){
+  if (!pvzMap || !coState.provider) return;
+  clearTimeout(pvzPollTimer);
+  const seq = ++pvzReqSeq;
+  const b = pvzMap.getBounds();
+  const q = `provider=${encodeURIComponent(coState.provider)}&s=${b.getSouth()}&w=${b.getWest()}&n=${b.getNorth()}&e=${b.getEast()}`;
+  fetch('/api/pvz?' + q, { cache:'no-store' }).then(r => r.json()).then(res => {
+    if (seq !== pvzReqSeq) return;                 // пришёл устаревший ответ
+    if (res.loading){
+      pvzSetHint('Загружаем пункты выдачи… при первом открытии это может занять до минуты');
+      if ((attempt || 0) < 40) pvzPollTimer = setTimeout(() => pvzLoad((attempt || 0) + 1), 3000);
+      return;
+    }
+    if (res.error && !(res.points || []).length){
+      pvzSetHint('Не удалось загрузить пункты выдачи. Попробуйте позже или выберите другой способ получения.');
+      return;
+    }
+    pvzDraw(res.points || []);
+    if ((res.total || 0) > (res.points || []).length) pvzSetHint('Здесь много пунктов — приблизьте карту, чтобы увидеть все');
+    else if (!(res.points || []).length) pvzSetHint('В этой области нет пунктов — подвиньте карту или найдите город');
+    else if (!coState.pvz) pvzSetHint('Двигайте карту и нажмите на точку, чтобы выбрать пункт');
+  }).catch(() => { if (seq === pvzReqSeq) pvzSetHint('Нет связи с сервером. Проверьте интернет.'); });
+}
+
+function pvzScheduleLoad(){
+  clearTimeout(pvzMoveTimer);
+  pvzMoveTimer = setTimeout(() => pvzLoad(0), 350);
+}
+
+function pvzInitMap(){
+  if (pvzMap) return;
+  pvzMap = L.map('pvzMap', { preferCanvas:true, zoomControl:true }).setView(PVZ_CENTER, 12);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19, attribution:'© OpenStreetMap' }).addTo(pvzMap);
+  pvzMap.on('moveend', pvzScheduleLoad);
+  if (!navigator.geolocation) document.getElementById('pvzLocate').style.display = 'none';
+}
+
+function pvzShow(){
+  if (!PVZ_PROVIDERS.length) return;
+  if (!PVZ_PROVIDERS.some(p => p.id === coState.provider)) coState.provider = PVZ_PROVIDERS[0].id;
+  pvzRenderProviders();
+  pvzRenderChosen();
+  pvzLoadLeaflet().then(() => {
+    pvzInitMap();
+    setTimeout(() => {
+      pvzMap.invalidateSize();
+      const cur = PVZ_PROVIDERS.find(p => p.id === coState.provider);
+      if (cur && cur.bounds && pvzFitted !== cur.id){            // свои пункты: сразу показываем область, где они есть
+        pvzFitted = cur.id;
+        pvzMap.fitBounds([[cur.bounds[0], cur.bounds[1]], [cur.bounds[2], cur.bounds[3]]], { maxZoom:15, padding:[30, 30] });
+      }
+      if (pvzLoadedFor !== coState.provider){ pvzLoadedFor = coState.provider; pvzLoad(0); }
+    }, 80);
+  }).catch(() => pvzSetHint('Не удалось загрузить карту. Проверьте интернет и откройте оформление заказа ещё раз.'));
+}
+
+function pvzSearch(){
+  const q = document.getElementById('pvzQuery').value.trim();
+  if (!q || !pvzMap) return;
+  pvzSetHint('Ищем…');
+  fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ru&accept-language=ru&q=' + encodeURIComponent(q))
+    .then(r => r.json()).then(list => {
+      if (!Array.isArray(list) || !list.length){ pvzSetHint('Не нашли такой город или адрес — попробуйте уточнить'); return; }
+      const bb = list[0].boundingbox;                     // [south, north, west, east]
+      const isPlace = bb && (Math.abs(bb[1] - bb[0]) > 0.02 || Math.abs(bb[3] - bb[2]) > 0.02);
+      if (isPlace) pvzMap.fitBounds([[+bb[0], +bb[2]], [+bb[1], +bb[3]]], { maxZoom:13 });
+      else pvzMap.setView([+list[0].lat, +list[0].lon], 15);
+    }).catch(() => pvzSetHint('Поиск недоступен — подвиньте карту вручную'));
+}
+document.getElementById('pvzFind').onclick = pvzSearch;
+document.getElementById('pvzQuery').addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); pvzSearch(); } });
+document.getElementById('pvzLocate').onclick = () => {
+  if (!pvzMap || !navigator.geolocation) return;
+  pvzSetHint('Определяем местоположение…');
+  navigator.geolocation.getCurrentPosition(
+    pos => pvzMap.setView([pos.coords.latitude, pos.coords.longitude], 14),
+    () => pvzSetHint('Не удалось определить местоположение — введите город или адрес'),
+    { enableHighAccuracy:false, timeout:10000, maximumAge:60000 });
+};
+
 function deliveryLine(d, skipPay){
   if (!d) return '';
+  if (d.mode === 'pvz' && d.provider === 'own'){
+    return `📍 Пункт выдачи: ${escHtml(d.point||'—')}<br>${escHtml(d.address||'')}`;
+  }
+  if (d.mode === 'pvz'){
+    const pn = (PVZ_PROVIDERS.find(x => x.id === d.provider) || {}).name || '';
+    return `📦 Пункт выдачи ${escHtml(pn)}: ${escHtml(d.point||'—')}<br>${escHtml(d.address||'')}`;
+  }
   const place = d.mode === 'delivery' ? `🚚 Доставка: ${d.district ? escHtml(d.district) + ', ' : ''}${d.address||'—'}${d.payment_method && !skipPay ? '<br>💳 ' + (PAYMENT_LABELS[d.payment_method] || d.payment_method) : ''}` : `📍 Самовывоз: ${d.point||'—'}`;
   let when = '⚡ Как можно скорее';
   if (!d.asap && d.date){
@@ -3449,6 +3700,7 @@ document.getElementById('checkoutBtn').onclick = () => {
   document.getElementById('coError').textContent = '';
   renderCheckoutOpts();
   loadDistricts();         // актуальные районы и цены
+  loadPvzProviders();
   openSheet('checkoutSheet');
 };
 
@@ -3577,11 +3829,14 @@ async function submitOrder(){
     if (el) el.classList.add('err');
     if (tg) tg.HapticFeedback?.notificationOccurred('error');
   };
-  if ((coState.mode === 'delivery' || MIN_ORDER_PICKUP) && minOrderShortfall() > 0){
+  if ((coState.mode === 'delivery' || (coState.mode === 'pvz' && coState.provider !== 'own') || MIN_ORDER_PICKUP) && minOrderShortfall() > 0){
     return fail(`Минимальная сумма заказа${MIN_ORDER_PICKUP ? '' : ' на доставку'} — ${fmt(MIN_ORDER)}`, null);
   }
   if (coState.mode === 'delivery' && DISTRICTS.length && !districtById(coState.district)){
     return fail('Выберите район доставки', document.getElementById('coDistrict'));
+  }
+  if (coState.mode === 'pvz' && (!coState.provider || !coState.pvz)){
+    return fail('Выберите пункт выдачи на карте', null);
   }
   if (!coState.payment){
     return fail('Выберите способ оплаты', null);
@@ -3607,10 +3862,12 @@ async function submitOrder(){
     total: checkoutTotal().total,
     delivery: {
       mode: coState.mode,
-      point: coState.mode === 'pickup' ? coState.point : null,
-      address: coState.mode === 'delivery' ? addrEl.value.trim() : null,
+      point: coState.mode === 'pickup' ? coState.point : (coState.mode === 'pvz' && coState.pvz ? coState.pvz.name : null),
+      address: coState.mode === 'delivery' ? addrEl.value.trim() : (coState.mode === 'pvz' && coState.pvz ? coState.pvz.address : null),
+      provider: coState.mode === 'pvz' ? coState.provider : undefined,
+      point_id: coState.mode === 'pvz' && coState.pvz ? coState.pvz.id : undefined,
       district_id: coState.mode === 'delivery' ? coState.district : null,
-      asap: coState.when === 'asap',
+      asap: (coState.mode === 'pvz' && coState.provider !== 'own') ? true : coState.when === 'asap',
       date: coState.when === 'time' ? dateEl.value : null,
       time: coState.when === 'time' ? timeEl.value : null,
     },
@@ -3654,7 +3911,7 @@ async function submitOrder(){
     document.getElementById('coPhone').value = '';
     document.getElementById('coComment').value = '';
     addrEl.value = ''; timeEl.value = '';
-    coState.when = 'asap'; coState.mode = 'pickup'; coState.payment = null; renderCheckoutOpts();
+    coState.when = 'asap'; coState.mode = 'pickup'; coState.payment = null; coState.pvz = null; renderCheckoutOpts();
     openSheet('successSheet');
     showToast(data.pay_method === 'transfer' ? 'Заказ создан — прикрепите чек об оплате' : 'Заказ отправлен на обработку', 'success');
     if (tg) tg.HapticFeedback?.notificationOccurred('success');
@@ -3756,6 +4013,7 @@ fetch('/api/config').then(r => r.ok ? r.json() : null).then(c => {
   if (c && Number.isFinite(c.cashback_percent)) LOYALTY.cashbackPercent = c.cashback_percent;
   if (c && Number.isFinite(c.point_value) && c.point_value > 0) LOYALTY.pointValue = c.point_value;
   if (c && c.payment_info) PAY_INFO = c.payment_info;
+  if (c && Number.isFinite(c.pvz_fee)) PVZ_FEE = c.pvz_fee;
   renderLoyaltyBadges();
   renderCheckoutOpts();
   updateCartTotals();

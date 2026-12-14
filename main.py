@@ -19,6 +19,8 @@ from flask import Flask, request, send_from_directory, abort, jsonify, Response
 import telebot
 from telebot import types
 
+import pvz                                   # пункты выдачи СДЭК и 5Post (карта в оформлении заказа)
+
 from sqlalchemy import (create_engine, Column, Integer, BigInteger, String, Text,
                         Boolean, DateTime, CheckConstraint, UniqueConstraint, LargeBinary, Float, JSON, func)
 from sqlalchemy.dialects.postgresql import JSONB
@@ -101,6 +103,16 @@ def delivery_fee_for(goods_total, base_fee=None):
 PICKUP_POINTS = [
     p.strip() for p in (os.environ.get("PICKUP_POINTS") or "ВМЗ (самовывоз)").split(",") if p.strip()
 ]
+
+PVZ_OWN = "own"                                  # «свои» пункты выдачи из админки (без API-ключей)
+PVZ_OWN_NAME = "Наши пункты"
+
+# Доставка в пункт выдачи СДЭК / 5Post (выбор на карте). Фиксированная наценка за доставку в рублях;
+# 0 — не добавляем к заказу (клиент платит перевозчику по тарифу при получении).
+try:
+    PVZ_FEE = max(0, int(os.environ.get("PVZ_FEE", "0")))
+except ValueError:
+    PVZ_FEE = 0
 
 # ---------------------------------------------------------------------
 #  Оплата: перевод по реквизитам (с ручным подтверждением) и наличные при встрече
@@ -270,6 +282,11 @@ class Question(_DocMixin, Base):
 class District(_DocMixin, Base):
     """Районы доставки и их цена. Хранятся в базе (таблица districts), создаётся автоматически."""
     __tablename__ = "districts"
+
+
+class PickupPoint(_DocMixin, Base):
+    """Свои пункты выдачи (добавляются в админке, показываются на карте при оформлении). Таблица pickup_points создаётся автоматически."""
+    __tablename__ = "pickup_points"
 
 
 class Promo(_DocMixin, Base):
@@ -941,6 +958,14 @@ def load_districts():
 
 def save_districts(items):
     _save_docs(District, items)
+
+
+def load_pickup_points():
+    return _load_docs(PickupPoint)
+
+
+def save_pickup_points(items):
+    _save_docs(PickupPoint, items)
 
 
 def load_promos():
@@ -3391,8 +3416,43 @@ def public_config():
     return jsonify({"contact": SHOP_CONTACT, "channel_url": CHANNEL_URL, "reviews_url": REVIEWS_URL, "delivery_fee": DELIVERY_FEE,
                     "free_delivery_from": FREE_DELIVERY_FROM, "pickup_points": PICKUP_POINTS,
                     "cashback_percent": CASHBACK_PERCENT, "max_points_percent": MAX_POINTS_PERCENT,
-                    "point_value": POINT_VALUE, "payment_info": payment_info(),
+                    "point_value": POINT_VALUE, "payment_info": payment_info(), "pvz_fee": PVZ_FEE,
                     "min_order": get_min_order()["amount"], "min_order_pickup": get_min_order()["pickup"]})
+
+
+@app.route("/api/pvz/providers", methods=["GET"])
+def pvz_providers():
+    """Какие службы доставки с картой подключены (есть ключи API)."""
+    conf = pvz.configured()
+    out = []
+    own = [x for x in load_pickup_points() if x.get("active", True)]
+    if own:
+        lats, lngs = [x["lat"] for x in own], [x["lng"] for x in own]
+        out.append({"id": PVZ_OWN, "name": PVZ_OWN_NAME, "bounds": [min(lats), min(lngs), max(lats), max(lngs)]})
+    out += [{"id": k, "name": v} for k, v in pvz.PROVIDERS.items() if conf.get(k)]
+    resp = jsonify(out)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/pvz", methods=["GET"])
+def pvz_points():
+    """Пункты выдачи в видимой области карты: ?provider=cdek|5post&s=&w=&n=&e="""
+    provider = (request.args.get("provider") or "").strip()
+    try:
+        s, w, n, e = (float(request.args.get(k)) for k in ("s", "w", "n", "e"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Некорректная область карты", "points": []}), 400
+    if provider == PVZ_OWN:
+        pts = [[str(x["id"]), x["lat"], x["lng"], x.get("name") or "Пункт выдачи", x.get("address") or "",
+                x.get("hours") or "", "pvz"]
+               for x in load_pickup_points()
+               if x.get("active", True) and s <= x["lat"] <= n and w <= x["lng"] <= e]
+        return jsonify({"loading": False, "error": None, "total": len(pts), "points": pts})
+    res = pvz.query(provider, s, w, n, e)
+    resp = jsonify(res)
+    resp.headers["Cache-Control"] = "no-store" if res.get("loading") or res.get("error") else "public, max-age=60"
+    return resp
 
 
 @app.route("/api/districts", methods=["GET"])
@@ -3481,7 +3541,7 @@ def parse_delivery(raw, pay_method=None):
     pay_method — выбранный способ оплаты (transfer | cash); для района он должен быть разрешён."""
     raw = raw if isinstance(raw, dict) else {}
     mode = raw.get("mode")
-    if mode not in ("pickup", "delivery"):
+    if mode not in ("pickup", "delivery", "pvz"):
         return None, "Выберите самовывоз или доставку"
 
     d = {"mode": mode, "point": None, "address": None, "asap": True, "date": None, "time": None, "fee": 0,
@@ -3491,6 +3551,34 @@ def parse_delivery(raw, pay_method=None):
         if point not in PICKUP_POINTS:
             return None, "Выберите пункт самовывоза"
         d["point"] = point
+    elif mode == "pvz":
+        provider = str(raw.get("provider") or "").strip()
+        point_id = str(raw.get("point_id") or "").strip()[:64]
+        if provider == PVZ_OWN:                     # свой пункт выдачи из админки: как самовывоз, без доплаты
+            pt = next((x for x in load_pickup_points() if x.get("active", True) and str(x.get("id")) == point_id), None)
+            if pt is None:
+                return None, "Выбранный пункт выдачи недоступен — выберите другой"
+            d["provider"], d["point_id"] = PVZ_OWN, point_id
+            d["point"], d["address"], d["fee"] = pt.get("name"), pt.get("address"), 0
+        else:
+            if provider not in pvz.PROVIDERS or not pvz.configured().get(provider):
+                return None, "Выберите службу доставки"
+            if pay_method != PAY_TRANSFER:
+                return None, "Для доставки в пункт выдачи доступна только оплата переводом"
+            if not point_id:
+                return None, "Выберите пункт выдачи на карте"
+            known = pvz.find(provider, point_id)
+            if known:                               # название и адрес берём из справочника, а не от клиента
+                name, addr = known[3], known[4]
+            elif pvz.cache_ready(provider):
+                return None, "Выбранный пункт выдачи недоступен — выберите другой"
+            else:                                   # справочник ещё грузится: принимаем данные клиента
+                name = " ".join(str(raw.get("point") or "").split())[:160]
+                addr = " ".join(str(raw.get("address") or "").split())[:300]
+                if not name or not addr:
+                    return None, "Выберите пункт выдачи на карте"
+            d["provider"], d["point_id"] = provider, point_id
+            d["point"], d["address"], d["fee"] = name, addr, PVZ_FEE
     else:
         address = (raw.get("address") or "").strip()
         if len(address) < 5:
@@ -3543,6 +3631,12 @@ def delivery_text(d):
         fee_txt = fmt_price(d["fee"]) if d.get("fee") else "бесплатно"
         line = (f"🚚 Доставка ({fee_txt}): "
                 + (f"{d['district']}, " if d.get("district") else "") + f"{d.get('address') or '—'}")
+    elif d.get("mode") == "pvz" and d.get("provider") == PVZ_OWN:
+        line = f"📍 Пункт выдачи: {d.get('point') or '—'}\n{d.get('address') or '—'}"
+    elif d.get("mode") == "pvz":
+        fee_txt = fmt_price(d["fee"]) if d.get("fee") else "по тарифу перевозчика"
+        line = (f"📦 {d.get('point') or 'Пункт выдачи ' + pvz.PROVIDERS.get(d.get('provider'), '')} ({fee_txt}):\n"
+                f"{d.get('address') or '—'}\nID пункта: {d.get('point_id') or '—'}")
     else:
         line = f"📍 Самовывоз: {d.get('point') or '—'}"
     if d.get("asap", True):
@@ -3596,6 +3690,8 @@ def order_text_blocks(o):
     fee_line = ""
     if delivery.get("mode") == "delivery":
         fee_line = f"Доставка: {fmt_price(delivery['fee']) if delivery.get('fee') else 'бесплатно'}\n"
+    elif delivery.get("mode") == "pvz" and delivery.get("provider") != PVZ_OWN:
+        fee_line = f"Доставка в пункт выдачи: {fmt_price(delivery['fee']) if delivery.get('fee') else 'по тарифу перевозчика'}\n"
     spent, cb = int(o.get("points_spent") or 0), int(o.get("cashback") or 0)
     loyalty_line = (f"Оплачено баллами: {spent} б. ({fmt_price(o.get('points_discount') or 0)}) | "
                     f"Кешбэк после подтверждения: {cb} б. ({fmt_price(cb * POINT_VALUE)})\n")
@@ -3912,7 +4008,7 @@ def create_order():
     if delivery["mode"] == "delivery":
         delivery["fee"] = delivery_fee_for(goods_total, delivery.get("district_fee"))   # цена района; бесплатно от FREE_DELIVERY_FROM
     _mo = get_min_order()
-    if _mo["amount"] > 0 and goods_total < _mo["amount"] and (delivery["mode"] == "delivery" or _mo["pickup"]):
+    if _mo["amount"] > 0 and goods_total < _mo["amount"] and (delivery["mode"] == "delivery" or (delivery["mode"] == "pvz" and delivery.get("provider") != PVZ_OWN) or _mo["pickup"]):
         abort(400, description=(f"Минимальная сумма заказа{' на доставку' if not _mo['pickup'] else ''} — {fmt_price(_mo['amount'])}. "
                                 f"Добавьте товаров ещё на {fmt_price(_mo['amount'] - goods_total)}"))
     points_to_spend = parse_points(data.get("points_to_spend"))
@@ -4944,6 +5040,81 @@ def admin_delete_district(did):
     if len(new_items) == len(items):
         abort(404, description="Район не найден")
     save_districts(new_items)      # в старых заказах район и цена остаются как были
+    return jsonify({"ok": True})
+
+
+# --- Свои пункты выдачи (админка) ----------------------------------------
+
+def _pp_clean(data, partial=False):
+    """Проверяет поля пункта выдачи; возвращает dict только с переданными полями."""
+    out = {}
+    if not partial or "name" in data:
+        name = " ".join(str(data.get("name") or "").split())[:80]
+        if not name:
+            abort(400, description="Укажите название пункта")
+        out["name"] = name
+    if not partial or "address" in data:
+        addr = " ".join(str(data.get("address") or "").split())[:200]
+        if not addr:
+            abort(400, description="Укажите адрес пункта")
+        out["address"] = addr
+    if not partial or "hours" in data:
+        out["hours"] = " ".join(str(data.get("hours") or "").split())[:120]
+    if not partial or "lat" in data or "lng" in data:
+        try:
+            lat, lng = float(data.get("lat")), float(data.get("lng"))
+        except (TypeError, ValueError):
+            abort(400, description="Поставьте точку на карте")
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            abort(400, description="Некорректные координаты")
+        out["lat"], out["lng"] = round(lat, 6), round(lng, 6)
+    return out
+
+
+@app.route("/api/admin/pickup-points", methods=["GET"])
+def admin_get_pickup_points():
+    require_admin()
+    return jsonify(load_pickup_points())
+
+
+@app.route("/api/admin/pickup-points", methods=["POST"])
+@locked
+def admin_create_pickup_point():
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    items = load_pickup_points()
+    point = {"id": max([x.get("id", 0) for x in items], default=0) + 1, "active": bool(data.get("active", True))}
+    point.update(_pp_clean(data))
+    items.append(point)
+    save_pickup_points(items)
+    return jsonify(point), 201
+
+
+@app.route("/api/admin/pickup-points/<int:pid>", methods=["PUT"])
+@locked
+def admin_update_pickup_point(pid):
+    require_admin()
+    data = request.get_json(force=True, silent=True) or {}
+    items = load_pickup_points()
+    for x in items:
+        if x.get("id") == pid:
+            x.update(_pp_clean(data, partial=True))
+            if "active" in data:
+                x["active"] = bool(data.get("active"))
+            save_pickup_points(items)
+            return jsonify(x)
+    abort(404, description="Пункт не найден")
+
+
+@app.route("/api/admin/pickup-points/<int:pid>", methods=["DELETE"])
+@locked
+def admin_delete_pickup_point(pid):
+    require_admin()
+    items = load_pickup_points()
+    new_items = [x for x in items if x.get("id") != pid]
+    if len(new_items) == len(items):
+        abort(404, description="Пункт не найден")
+    save_pickup_points(new_items)      # в старых заказах адрес пункта остаётся как был
     return jsonify({"ok": True})
 
 

@@ -714,6 +714,7 @@
     <button class="tab-btn" data-tab="top">Топ товаров</button>
     <button class="tab-btn" data-tab="ratings">Оценки</button>
     <button class="tab-btn" data-tab="districts">Районы</button>
+    <button class="tab-btn" data-tab="pvz">📍 Пункты выдачи</button>
     <button class="tab-btn" data-tab="settings">Настройки</button>
   </div>
   <div class="muted" id="countLabel"></div>
@@ -1093,6 +1094,10 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
       document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
       try { districts = await api('/api/admin/districts'); } catch(e){ showToast(e.message); districts = null; }
       if (currentTab === 'districts') renderDistricts();
+    } else if (currentTab === 'pvz'){
+      document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
+      try { pickupPoints = await api('/api/admin/pickup-points'); } catch(e){ showToast(e.message); pickupPoints = null; }
+      if (currentTab === 'pvz') renderPvzAdmin();
     } else if (currentTab === 'top'){
       document.getElementById('list').innerHTML = '<div class="empty">Загрузка…</div>';
       try { topData = await api('/api/admin/top-products'); } catch(e){ showToast(e.message); topData = null; }
@@ -1738,6 +1743,135 @@ function renderDistricts(){
         districts = await api('/api/admin/districts');
         renderDistricts();
         showToast('Район удалён');
+      } catch(e){ showToast(e.message); }
+    };
+  });
+}
+
+// --- 📍 Свои пункты выдачи (карта у покупателя) -------------------------------------
+let pickupPoints = null;
+let pvzAdminMap = null, pvzAdminMarker = null, pvzAdminLeafletP = null, pvzNewCoords = null;
+
+function pvzAdminLoadLeaflet(){
+  if (window.L) return Promise.resolve();
+  if (pvzAdminLeafletP) return pvzAdminLeafletP;
+  pvzAdminLeafletP = new Promise((resolve, reject) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css';
+    document.head.appendChild(css);
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js';
+    sc.onload = () => resolve();
+    sc.onerror = () => { pvzAdminLeafletP = null; reject(new Error('Не удалось загрузить карту')); };
+    document.head.appendChild(sc);
+  });
+  return pvzAdminLeafletP;
+}
+
+function pvzSetCoords(lat, lng, pan){
+  pvzNewCoords = { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 };
+  if (pvzAdminMarker) pvzAdminMap.removeLayer(pvzAdminMarker);
+  pvzAdminMarker = L.circleMarker([lat, lng], { radius:11, color:'#fff', weight:4, fillColor:'#901FEB', fillOpacity:.9 }).addTo(pvzAdminMap);
+  if (pan) pvzAdminMap.setView([lat, lng], Math.max(pvzAdminMap.getZoom(), 16));
+  document.getElementById('pvzCoords').textContent = `Точка поставлена: ${pvzNewCoords.lat}, ${pvzNewCoords.lng}`;
+}
+
+async function pvzGeocode(q){
+  const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ru&accept-language=ru&q=' + encodeURIComponent(q));
+  const list = await r.json();
+  return Array.isArray(list) && list.length ? { lat: +list[0].lat, lng: +list[0].lon } : null;
+}
+
+function renderPvzAdmin(){
+  const list = document.getElementById('list');
+  const countLabel = document.getElementById('countLabel');
+  if (pvzAdminMap){ pvzAdminMap.remove(); pvzAdminMap = null; pvzAdminMarker = null; }
+  pvzNewCoords = null;
+  if (!pickupPoints){ countLabel.textContent = ''; list.innerHTML = '<div class="empty">Не удалось загрузить данные.</div>'; return; }
+  countLabel.textContent = `${pickupPoints.length} пункт(ов)`;
+  list.innerHTML = `
+    <div class="loy-card">
+      <div class="card-title" style="margin-bottom:10px;">Новый пункт выдачи</div>
+      <div class="msg-row" style="margin-top:0;">
+        <input type="text" id="pNewName" placeholder="Название (например, ТЦ Мега, 1 этаж)" maxlength="80">
+      </div>
+      <div class="msg-row" style="margin-top:8px;">
+        <input type="text" id="pNewAddr" placeholder="Адрес (Казань, ул. Вишневского, 59)" maxlength="200">
+        <button class="btn-outline" id="pFindBtn" type="button">Найти на карте</button>
+      </div>
+      <div class="msg-row" style="margin-top:8px;">
+        <input type="text" id="pNewHours" placeholder="Режим работы (например, ежедневно 10:00–22:00)" maxlength="120">
+      </div>
+      <div id="pvzAdminMap" style="height:300px;margin-top:10px;border-radius:12px;overflow:hidden;background:#e8e6ea;"></div>
+      <div class="card-sub" id="pvzCoords" style="margin-top:8px;">Нажмите «Найти на карте» или просто нажмите на карту, чтобы поставить точку.</div>
+      <div class="loy-actions" style="margin-top:10px;"><button class="btn" id="pAddBtn" type="button">Добавить пункт</button></div>
+    </div>
+    <div class="card-sub" style="margin:0 0 12px;">Эти пункты покупатель увидит на карте в оформлении заказа в разделе «Наши пункты». Оплата — любая (перевод или наличные), доплаты нет, как при самовывозе.</div>
+    ${pickupPoints.length ? pickupPoints.map(x => `
+      <div class="loy-card" data-pid="${x.id}">
+        <div class="msg-row" style="margin-top:0;"><input type="text" data-f="name" value="${escR(x.name)}" maxlength="80"></div>
+        <div class="msg-row" style="margin-top:8px;"><input type="text" data-f="address" value="${escR(x.address)}" maxlength="200"></div>
+        <div class="msg-row" style="margin-top:8px;"><input type="text" data-f="hours" value="${escR(x.hours || '')}" maxlength="120" placeholder="Режим работы"></div>
+        <div class="loy-actions" style="margin-top:10px;">
+          <button class="btn-outline" data-act="toggle">${x.active ? 'Скрыть от покупателей' : 'Показать покупателям'}</button>
+          <button class="btn" data-act="save">Сохранить</button>
+          <button class="btn-outline" data-act="del">Удалить</button>
+        </div>
+        <div class="card-sub" style="margin-top:8px;">${x.active ? '🟢 Активен' : '⚪ Скрыт'} · 📌 ${x.lat}, ${x.lng}</div>
+      </div>`).join('') : '<div class="empty">Пунктов пока нет — добавьте первый.</div>'}`;
+
+  pvzAdminLoadLeaflet().then(() => {
+    if (currentTab !== 'pvz' || !document.getElementById('pvzAdminMap')) return;
+    const first = pickupPoints[0];
+    pvzAdminMap = L.map('pvzAdminMap').setView(first ? [first.lat, first.lng] : [55.7887, 49.1221], first ? 13 : 12);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19, attribution:'© OpenStreetMap' }).addTo(pvzAdminMap);
+    pickupPoints.forEach(x => L.circleMarker([x.lat, x.lng], { radius:9, color:'#fff', weight:3, fillColor:'#888', fillOpacity:.6 }).addTo(pvzAdminMap));
+    pvzAdminMap.on('click', e => pvzSetCoords(e.latlng.lat, e.latlng.lng, false));
+  }).catch(e => showToast(e.message));
+
+  document.getElementById('pFindBtn').onclick = async () => {
+    const q = document.getElementById('pNewAddr').value.trim();
+    if (!q) return showToast('Введите адрес');
+    if (!pvzAdminMap) return showToast('Карта ещё загружается');
+    try {
+      const c = await pvzGeocode(q);
+      if (!c) return showToast('Адрес не найден — уточните или поставьте точку на карте вручную');
+      pvzSetCoords(c.lat, c.lng, true);
+    } catch(e){ showToast('Поиск недоступен — поставьте точку на карте вручную'); }
+  };
+  document.getElementById('pAddBtn').onclick = async () => {
+    if (!pvzNewCoords) return showToast('Поставьте точку на карте');
+    try {
+      await api('/api/admin/pickup-points', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({
+        name: document.getElementById('pNewName').value, address: document.getElementById('pNewAddr').value,
+        hours: document.getElementById('pNewHours').value, lat: pvzNewCoords.lat, lng: pvzNewCoords.lng }) });
+      pickupPoints = await api('/api/admin/pickup-points');
+      renderPvzAdmin();
+      showToast('Пункт добавлен');
+    } catch(e){ showToast(e.message); }
+  };
+  list.querySelectorAll('[data-pid]').forEach(card => {
+    const id = Number(card.dataset.pid);
+    const put = async body => {
+      try {
+        await api(`/api/admin/pickup-points/${id}`, { method:'PUT', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+        pickupPoints = await api('/api/admin/pickup-points');
+        renderPvzAdmin();
+        showToast('Сохранено');
+      } catch(e){ showToast(e.message); }
+    };
+    card.querySelector('[data-act="save"]').onclick = () => put({
+      name: card.querySelector('[data-f="name"]').value, address: card.querySelector('[data-f="address"]').value,
+      hours: card.querySelector('[data-f="hours"]').value });
+    card.querySelector('[data-act="toggle"]').onclick = () => put({ active: !pickupPoints.find(x => x.id === id).active });
+    card.querySelector('[data-act="del"]').onclick = async () => {
+      if (!confirm('Удалить пункт? В уже оформленных заказах адрес сохранится.')) return;
+      try {
+        await api(`/api/admin/pickup-points/${id}`, { method:'DELETE' });
+        pickupPoints = await api('/api/admin/pickup-points');
+        renderPvzAdmin();
+        showToast('Пункт удалён');
       } catch(e){ showToast(e.message); }
     };
   });
